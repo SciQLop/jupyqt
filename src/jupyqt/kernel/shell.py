@@ -7,6 +7,7 @@ from typing import Any
 from IPython.core.displayhook import DisplayHook
 from IPython.core.displaypub import DisplayPublisher
 from IPython.core.interactiveshell import InteractiveShell
+from traitlets.config import Config
 
 from jupyqt.kernel.output import current_output
 
@@ -77,6 +78,9 @@ def create_shell() -> _JupyQTShell:
         autocall=0,
         display_pub_class=_DisplayPublisher,
         displayhook_class=_DisplayHook,
+        # Created here, used on the kernel thread: by default IPython < 9 then takes the
+        # user's history file for a corrupt one and moves it away.
+        config=Config(HistoryManager={"connection_options": {"check_same_thread": False}}),
     )
     _activate_matplotlib_inline(shell)
     return shell
