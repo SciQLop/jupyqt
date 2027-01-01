@@ -11,6 +11,7 @@ import math
 from typing import TYPE_CHECKING, Any
 
 import anyio
+import anyio.to_thread
 from anyio.streams.stapled import StapledObjectStream
 
 from jupyqt.kernel.messages import deserialize_message, feed_identities
@@ -110,7 +111,7 @@ class JupyQtKernel:
     async def interrupt(self) -> None:
         """Interrupt the running cell on the kernel thread."""
         if self._kernel_thread is not None:
-            self._kernel_thread.interrupt()
+            await anyio.to_thread.run_sync(self._kernel_thread.interrupt)
 
     async def _dispatch_channel(
         self,
@@ -180,7 +181,7 @@ def create_jupyqt_kernel_class(
         async def interrupt(self) -> None:
             """Interrupt the running cell on the kernel thread."""
             if self._kernel_thread is not None:
-                self._kernel_thread.interrupt()
+                await anyio.to_thread.run_sync(self._kernel_thread.interrupt)
 
         async def _dispatch(
             self,

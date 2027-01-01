@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import ctypes
 import threading
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -18,6 +19,10 @@ if TYPE_CHECKING:
     from IPython.core.interactiveshell import InteractiveShell
 
 T = TypeVar("T")
+
+# An idle event loop answers in well under a millisecond; one still silent after
+# this long is running a cell that computes.
+LOOP_ANSWERS_WITHIN_S = 0.1
 
 
 class KernelThread:
@@ -30,6 +35,8 @@ class KernelThread:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._started = threading.Event()
         self._thread_id: int | None = None
+        self._stopping = False
+        self._coroutines: set[asyncio.Task[Any]] = set()  # touched on the kernel thread only
 
     @property
     def shell(self) -> InteractiveShell:
@@ -52,12 +59,14 @@ class KernelThread:
 
     def start(self) -> None:
         """Start the kernel thread and block until its event loop is ready."""
+        self._stopping = False
         self._thread = threading.Thread(target=self._run, daemon=True, name="jupyqt-kernel")
         self._thread.start()
         self._started.wait(timeout=10)
 
     def stop(self) -> None:
         """Stop the kernel thread's event loop and join the thread."""
+        self._stopping = True
         if self._loop is not None:
             self._loop.call_soon_threadsafe(self._loop.stop)
         if self._thread is not None:
@@ -98,15 +107,43 @@ class KernelThread:
         """Schedule a coroutine on the kernel thread's loop, blocking until done."""
         if self._loop is None:
             raise RuntimeError("KernelThread is not running")
-        return asyncio.run_coroutine_threadsafe(coro, self._loop).result()  # ty: ignore[invalid-argument-type]
+        return asyncio.run_coroutine_threadsafe(self._interruptible(coro), self._loop).result()
+
+    async def _interruptible(self, coro: Awaitable[T]) -> T:
+        """Await *coro* in a task that :meth:`interrupt` can cancel."""
+        task = asyncio.current_task()
+        if task is None:
+            raise RuntimeError("coroutines must run in a task")
+        self._coroutines.add(task)
+        try:
+            return await coro
+        finally:
+            self._coroutines.discard(task)
 
     def interrupt(self) -> None:
-        """Raise KeyboardInterrupt in the kernel thread to stop running code."""
-        tid = self._thread_id
-        if tid is None:
+        """Stop the running cell; does nothing when no cell runs.
+
+        A cell that awaits leaves the loop free and is cancelled. One that computes
+        gets a KeyboardInterrupt. Blocks the caller for up to LOOP_ANSWERS_WITHIN_S.
+        """
+        loop = self._loop
+        if loop is None:
             return
+        loop_is_free = threading.Event()
+
+        def cancel_awaiting() -> None:
+            loop_is_free.set()
+            for task in self._coroutines:
+                task.cancel()
+
+        probe = loop.call_soon_threadsafe(cancel_awaiting)
+        if not loop_is_free.wait(LOOP_ANSWERS_WITHIN_S):
+            probe.cancel()
+            self._raise_keyboard_interrupt()
+
+    def _raise_keyboard_interrupt(self) -> None:
         ctypes.pythonapi.PyThreadState_SetAsyncExc(
-            ctypes.c_ulong(tid), ctypes.py_object(KeyboardInterrupt),
+            ctypes.c_ulong(self._thread_id or 0), ctypes.py_object(KeyboardInterrupt),
         )
 
     def _run(self) -> None:
@@ -114,4 +151,7 @@ class KernelThread:
         asyncio.set_event_loop(self._loop)
         self._thread_id = threading.current_thread().ident
         self._started.set()
-        self._loop.run_forever()
+        # A KeyboardInterrupt can land just after its cell ended, in the loop itself.
+        while not self._stopping:
+            with contextlib.suppress(KeyboardInterrupt):
+                self._loop.run_forever()
