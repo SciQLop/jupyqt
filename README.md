@@ -186,5 +186,8 @@ Three threads, no shared event loop, no reentrancy.
 
 - **Restarting the kernel keeps its variables.** The kernel lives in your application's process, and a real restart would also wipe the objects you pushed to it.
 - **JupyterLab's debugger isn't available.**
+- **What a program you start prints isn't shown**, for example with `subprocess.run([...])`: it goes to the application's terminal. `!command` and `capture_output=True` work.
+- **Text files that aren't UTF-8 open read-only**, as Latin-1, so that saving can't change their encoding.
+- **Printing saves a PDF**, and full screen fills Lab's view rather than the screen.
 - **Concurrent uploads to the same path aren't safe.** The file-browser upload handler assembles chunked uploads by path, not by upload session — re-dragging the same file while an upload is still in flight, or retried/out-of-order chunks, can silently produce a corrupted file. Uploading distinct files concurrently is unaffected.
 - **PDF / WebPDF notebook export need extra tooling nbconvert doesn't bundle.** "Export Notebook As → PDF" requires a LaTeX toolchain (e.g. TeX Live with `xelatex`) on the host machine; "WebPDF" requires Playwright. Neither is installed by jupyqt — install them separately if you need those export formats. HTML, Markdown, and script export work out of the box.
