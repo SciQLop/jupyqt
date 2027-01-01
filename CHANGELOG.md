@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 <!-- insertion marker -->
+## [0.8.0](https://github.com/jeandet/jupyqt/releases/tag/0.8.0) - 2027-01-01
+
+<small>[Compare with 0.7.2](https://github.com/jeandet/jupyqt/compare/0.7.2...0.8.0)</small>
+
+### Features
+
+- run cells, drive Lab and edit notebooks live from the application ([bae4622](https://github.com/jeandet/jupyqt/commit/bae462247b4b90c02500e5a81196c9c816c6ae0e) by Alexis Jeandet). Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+- show a cell's output while it runs ([5f80826](https://github.com/jeandet/jupyqt/commit/5f80826a69018e6b0769cccd15f6d2680231e9e5) by Alexis Jeandet). Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+### Bug Fixes
+
+- let Lab write to the clipboard, not read it ([544855d](https://github.com/jeandet/jupyqt/commit/544855dcd4af2facfa94311ef63ba18234af5c7b) by Alexis Jeandet). Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+- ask getpass() in the notebook, and answer exit ([8217bb4](https://github.com/jeandet/jupyqt/commit/8217bb4e3871f7e4ab421e3254d5173198c3d15c) by Alexis Jeandet). Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+- links, clipboard, printing and full screen in the embedded Lab ([f2018d9](https://github.com/jeandet/jupyqt/commit/f2018d937b85a5f4245d34176a9e220c9dd5d4b6) by Alexis Jeandet). Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+- never replace a file on rename, and restore checkpoints ([d36df34](https://github.com/jeandet/jupyqt/commit/d36df3434e7eaf636dde773bc4e58f9ac2bd6370) by Alexis Jeandet). Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+- open notebooks when the collaboration extra is installed but off ([32d2d43](https://github.com/jeandet/jupyqt/commit/32d2d43c13b6069f5592fd7497a000cf512cd84d) by Alexis Jeandet). Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+- read history on IPython 8 from the kernel thread ([e36afee](https://github.com/jeandet/jupyqt/commit/e36afee4ca2e65beeeac1df064cf8e51121c419f) by Alexis Jeandet). Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+- date the kernel's messages ([efe8ae1](https://github.com/jeandet/jupyqt/commit/efe8ae1ed3913f9247c0d46fae4970eb51f600d7) by Alexis Jeandet). Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+- interrupting an idle kernel no longer kills it ([ef70187](https://github.com/jeandet/jupyqt/commit/ef7018794202e0ab6aac81bd000938bd450e0541) by Alexis Jeandet). Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
 ## [0.7.2](https://github.com/jeandet/jupyqt/releases/tag/0.7.2) - 2026-11-27
 
 <small>[Compare with 0.7.1](https://github.com/jeandet/jupyqt/compare/0.7.1...0.7.2)</small>
