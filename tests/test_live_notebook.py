@@ -6,6 +6,7 @@ import contextlib
 import json
 import time
 
+import anyio
 import pytest
 
 pytest.importorskip("fps_yjs", reason="needs jupyqt[collaboration]")
@@ -226,48 +227,129 @@ def test_starting_does_not_list_the_files(jupyter, monkeypatch):
     assert _sources(jupyter.open_notebook("n.ipynb")) == ["x = 1"]
 
 
-def test_a_change_made_outside_shows(notebook, path):
-    assert _sources(notebook) == ["x = 1"]
+def _source_saved(path):
+    return _saved(path)["cells"][0]["source"]
 
-    def changed_outside():
-        path.write_text(path.read_text("utf-8").replace("x = 1", "x = 2"), "utf-8")
-        return _sources(notebook) == ["x = 2"]
 
-    _wait_until(changed_outside)
+def _change_outside(path, old, new):
+    content = path.read_text("utf-8")
+    assert old in content
+    path.write_text(content.replace(old, new), "utf-8")
+
+
+@pytest.mark.parametrize("moment", [0.3, 0.9])
+def test_a_change_made_outside_after_a_save_shows(notebook, path, moment):
+    notebook.set_source("one", "x = 2").result(10)
+    _wait_until(lambda: _source_saved(path) == "x = 2")
+    time.sleep(moment)
+    _change_outside(path, "x = 2", "x = 3")
+    _wait_until(lambda: _sources(notebook) == ["x = 3"])
+    time.sleep(1.5)
+    assert _source_saved(path) == "x = 3"
+
+
+@pytest.fixture
+def slow_disk(monkeypatch):
+    from jupyqt.server.contents import _JupyQtContents
+
+    read_content = _JupyQtContents.read_content
+
+    async def slow(*args, **options):
+        content = await read_content(*args, **options)
+        await anyio.sleep(0.4)
+        return content
+
+    monkeypatch.setattr(_JupyQtContents, "read_content", slow)
+
+
+def _stays(notebook, path, source):
+    for _ in range(15):
+        assert _sources(notebook) == [source]
+        time.sleep(0.2)
+    _wait_until(lambda: _source_saved(path) == source)
+
+
+def test_what_is_typed_during_a_save_stays(notebook, path, slow_disk):
+    notebook.set_source("one", "x = 2").result(10)
+    _wait_until(lambda: _source_saved(path) == "x = 2")
+    notebook.set_source("one", "x = 3").result(10)
+    _stays(notebook, path, "x = 3")
+
+
+@pytest.mark.parametrize("moment", [0.1, 0.4, 0.7])
+def test_what_is_typed_while_the_file_changes_stays(notebook, path, slow_disk, moment):
+    notebook.set_source("one", "x = 2").result(10)
+    _wait_until(lambda: _source_saved(path) == "x = 2")
+    time.sleep(2.5)
+    _change_outside(path, "x = 2", "x = 3")
+    time.sleep(moment)
+    notebook.set_source("one", "x = 4").result(10)
+    _stays(notebook, path, "x = 4")
+
+
+def test_a_save_hook_that_changes_the_notebook_runs_once_per_save(jupyter, notebook, path):
+    saves = []
+
+    def stamp(_path, content):
+        saves.append(content)
+        content["metadata"]["saves"] = len(saves)
+        return content
+
+    jupyter.notebook_hooks.add_save_hook(stamp)
+    try:
+        notebook.set_source("one", "x = 2").result(10)
+        _wait_until(lambda: _saved(path)["metadata"].get("saves"))
+        time.sleep(3)
+        assert len(saves) == 1
+    finally:
+        jupyter.notebook_hooks.clear()
 
 
 @pytest.mark.parametrize("new_name", ["renamed.ipynb", "../moved/n.ipynb"])
 def test_a_renamed_notebook_is_followed(jupyter, path, new_name):
+    from jupyqt.server.file_id import _mark
+
     folder = path.parent / "folder"
     folder.mkdir()
     path = path.rename(folder / path.name)
     notebook = jupyter.open_notebook("folder/n.ipynb")
     notebook.set_source("one", "x = 2").result(10)
     _wait_until(lambda: _saved(path)["cells"][0]["source"] == "x = 2")
+    files = jupyter._launcher.rooms._file_id
+    _wait_until(lambda: [file.mark for file in files._files.values()] == [_mark(str(path))])  # the save is complete
     renamed = (folder / new_name).resolve()
     if new_name.startswith(".."):
         folder.rename(renamed.parent)
     else:
         path.rename(renamed)
-    _wait_until(lambda: jupyter._launcher.rooms._file_id._find(renamed.relative_to(path.parents[1].resolve()).as_posix()))
+    _wait_until(lambda: files._find(renamed.relative_to(path.parents[1].resolve()).as_posix()))
     notebook.set_source("one", "x = 3").result(10)
     _wait_until(lambda: _saved(renamed)["cells"][0]["source"] == "x = 3")
     assert not path.exists()
-    time.sleep(1)
-    renamed.write_text(renamed.read_text("utf-8").replace("x = 3", "x = 4"), "utf-8")
+    _change_outside(renamed, "x = 3", "x = 4")
     _wait_until(lambda: _sources(notebook) == ["x = 4"])
 
 
-def test_a_deleted_notebook_can_come_back(jupyter, notebook, path, caplog):
+def test_a_deleted_notebook_can_come_back(jupyter, notebook, path):
     content = path.read_text("utf-8")
-    assert _sources(notebook) == ["x = 1"]
+    notebook.cells().result(10)
+    time.sleep(1.5)
     path.unlink()
-    notebook.set_source("one", "x = 2").result(10)
-    _wait_until(lambda: "could not save" in caplog.text)
-    assert not path.exists()
+    time.sleep(1)
     path.write_text(content.replace("x = 1", "x = 9"), "utf-8")
     _wait_until(lambda: _sources(notebook) == ["x = 9"])
     assert jupyter._launcher.is_running
+
+
+def test_edits_made_while_the_file_is_gone_are_saved_when_it_is_back(notebook, path, caplog):
+    content = path.read_text("utf-8")
+    notebook.cells().result(10)
+    path.unlink()
+    notebook.set_source("one", "x = 2").result(10)
+    _wait_until(lambda: "could not save or read" in caplog.text)
+    assert not path.exists()
+    path.write_text(content, "utf-8")
+    _wait_until(lambda: _source_saved(path) == "x = 2")
 
 
 def test_a_notebook_that_cannot_be_read_does_not_stop_the_server(jupyter, path):
