@@ -101,7 +101,10 @@ class JupyQtKernel:
             tg.start_soon(self._forward_stdin_replies)
             if task_status is not _IGNORED:
                 task_status.started()
-            await anyio.sleep_forever()
+            try:
+                await anyio.sleep_forever()
+            finally:
+                self._protocol.close()
 
     async def stop(self) -> None:
         """Cancel the task group to stop all dispatch loops."""
@@ -171,7 +174,10 @@ def create_jupyqt_kernel_class(
                 tg.start_soon(self._forward_stdin_replies)
                 self.started.set()
                 task_status.started()
-                await anyio.sleep_forever()
+                try:
+                    await anyio.sleep_forever()
+                finally:
+                    self._protocol.close()
 
         async def stop(self) -> None:
             """Cancel the task group to stop all dispatch loops."""

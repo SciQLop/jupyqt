@@ -8,26 +8,28 @@ by ipywidgets >= 8), monkey-patches it to use our implementation.
 from __future__ import annotations
 
 import uuid
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-# Module-level state, set by KernelProtocol during init/execution
-_publish_fn: Callable[..., None] | None = None
-_current_parent: dict[str, Any] = {}
+# The notebook kernel (its publish function) and request the running code answers to.
+# A context variable, since cells that await run interleaved; code outside any cell
+# (a Qt callback, a thread) falls back on the latest one.
+_current: ContextVar[tuple[Callable[..., None], dict[str, Any]] | None] = ContextVar("jupyqt_kernel", default=None)
+_latest: tuple[Callable[..., None], dict[str, Any]] | None = None
 
 
-def set_publish_fn(fn: Callable[..., None] | None) -> None:
-    """Set the callback used to publish comm iopub messages."""
-    global _publish_fn  # noqa: PLW0603
-    _publish_fn = fn
+def set_current_kernel(publish: Callable[..., None], parent: dict[str, Any]) -> None:
+    """Name the kernel, by its publish function, and the request the code about to run answers to."""
+    global _latest  # noqa: PLW0603
+    _latest = (publish, parent)
+    _current.set(_latest)
 
 
-def set_current_parent(parent: dict[str, Any]) -> None:
-    """Set the current parent message (for iopub message threading)."""
-    global _current_parent  # noqa: PLW0603
-    _current_parent = parent
+def _current_kernel() -> tuple[Callable[..., None], dict[str, Any]] | None:
+    return _current.get() or _latest
 
 
 class Comm:
@@ -50,6 +52,15 @@ class Comm:
         self._msg_callbacks: list[Callable] = []
         self._close_callbacks: list[Callable] = []
         self._open = False
+        # Notebooks share one shell but each has its own kernel connection: a widget
+        # talks to the notebook that made it, and to those that talk to it.
+        self._kernels: list[Callable[..., None]] = []
+
+    def join_current_kernel(self) -> None:
+        """Send this comm's messages to the current kernel's notebook too."""
+        kernel = _current_kernel()
+        if kernel is not None and kernel[0] not in self._kernels:
+            self._kernels.append(kernel[0])
 
     def open(
         self,
@@ -60,6 +71,7 @@ class Comm:
         """Open the comm, publishing comm_open on iopub."""
         get_comm_manager().register_comm(self)
         self._open = True
+        self.join_current_kernel()
         self._publish_msg(
             "comm_open",
             data=data,
@@ -115,14 +127,15 @@ class Comm:
         buffers: list[bytes] | None = None,
         **keys: Any,
     ) -> None:
-        if _publish_fn is None:
-            return
+        kernel = _current_kernel()
+        parent = kernel[1] if kernel is not None else {}
         content: dict[str, Any] = {
             "comm_id": self.comm_id,
             "data": data or {},
             **{k: v for k, v in keys.items() if v is not None},
         }
-        _publish_fn(msg_type, content, _current_parent, metadata=metadata, buffers=buffers)
+        for publish in self._kernels:
+            publish(msg_type, content, parent, metadata=metadata, buffers=buffers)
 
 
 class CommManager:
@@ -185,6 +198,7 @@ class CommManager:
         if handler is not None:
             comm = Comm(target_name=target_name, comm_id=comm_id)
             comm._open = True
+            comm.join_current_kernel()
             self.register_comm(comm)
             handler(comm, msg)
 
@@ -192,6 +206,7 @@ class CommManager:
         """Route an incoming comm_msg to the target Comm."""
         comm = self.get_comm(msg["content"]["comm_id"])
         if comm is not None:
+            comm.join_current_kernel()
             comm.handle_msg(msg)
 
     def handle_comm_close(self, msg: dict[str, Any]) -> None:

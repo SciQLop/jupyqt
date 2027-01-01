@@ -1,0 +1,99 @@
+"""Runs one cell in the shell, for a notebook or for the host application."""
+
+from __future__ import annotations
+
+import asyncio
+import builtins
+import contextlib
+import sys
+import traceback
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from jupyqt.kernel.output import CellOutput, showing_in
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Generator
+
+    from IPython.core.interactiveshell import InteractiveShell
+
+
+@dataclass(frozen=True)
+class Execution:
+    """How a cell ended. *error* is the content of its ``error`` message, None if it went well."""
+
+    error: dict[str, Any] | None = None
+    user_expressions: dict[str, Any] = field(default_factory=dict)
+
+
+def _transform_cell(shell: Any, code: str) -> tuple[str, Any]:
+    """Pre-transform a cell for ``run_cell_async``.
+
+    IPython 9.16 removed the implicit ``transform_cell`` call (deprecated since
+    7.17) and raises ``TypeError`` when ``transformed_cell`` is None. A failing
+    transform (e.g. a syntax error in a magic) is reported through
+    ``preprocessing_exc_tuple`` rather than propagating out of the kernel.
+    """
+    try:
+        return shell.transform_cell(code), None
+    except Exception:  # noqa: BLE001
+        return code, sys.exc_info()
+
+
+@contextlib.contextmanager
+def _answering_input(read_line: Callable[[str], str] | None) -> Generator[None]:
+    """Let the cell's ``input()`` ask through *read_line*."""
+    original = builtins.input
+    if read_line is not None:
+        builtins.input = lambda prompt="": read_line(str(prompt))  # ty: ignore[invalid-assignment]
+    try:
+        yield
+    finally:
+        builtins.input = original
+
+
+def _error_content(error: BaseException, shown: list[str] | None) -> dict[str, Any]:
+    """*shown* is the traceback IPython made, without its own frames."""
+    return {
+        "ename": type(error).__name__,
+        "evalue": str(error),
+        "traceback": shown or traceback.format_exception(type(error), error, error.__traceback__),
+    }
+
+
+async def run_cell(
+    shell: InteractiveShell,
+    code: str,
+    output: CellOutput,
+    *,
+    silent: bool = False,
+    store_history: bool = True,
+    read_line: Callable[[str], str] | None = None,
+    user_expressions: dict[str, str] | None = None,
+) -> Execution:
+    """Run *code*, sending what it shows to *output* as it comes, then its error if it fails."""
+    transformed_cell, preprocessing_exc_tuple = _transform_cell(shell, code)
+    expressions: dict[str, Any] = {}
+    with showing_in(output):
+        try:
+            with _answering_input(read_line):
+                result = await shell.run_cell_async(
+                    code,
+                    store_history=store_history,
+                    silent=silent,
+                    transformed_cell=transformed_cell,
+                    preprocessing_exc_tuple=preprocessing_exc_tuple,
+                )
+            error = result.error_before_exec or result.error_in_exec
+            if error is None:
+                expressions = shell.user_expressions(user_expressions or {})
+        except (KeyboardInterrupt, asyncio.CancelledError) as interrupted:
+            # interrupted outside the user's code, where IPython does not catch it
+            error = interrupted
+        if error is None and output.traceback:  # shown by a hook or a library, the cell went on
+            output.write("stderr", "\n".join(output.traceback) + "\n")
+        if error is None:
+            return Execution(user_expressions=expressions)
+        content = _error_content(error, output.traceback)
+        output.send("error", content)
+        return Execution(error=content)
