@@ -50,10 +50,10 @@ async def _ask(protocol, msg_type, **content):
     return _message(await protocol.handle_message("shell", _raw(msg_type, **content)))["content"]
 
 
-def _shown(protocol, code):
+def _shown(protocol, code, **request):
     """The reply to running *code*, and what it showed."""
     async def main():
-        return await _ask(protocol, "execute_request", code=code), _iopub(protocol)
+        return await _ask(protocol, "execute_request", code=code, **request), _iopub(protocol)
 
     reply, messages = anyio.run(main)
     return reply, [(m["msg_type"], m["content"]) for m in messages if m["msg_type"] != "status"]
@@ -200,3 +200,26 @@ def test_message_sent_from_another_thread_wakes_the_reader(protocol):
             return _message(await protocol.iopub_receive.receive())["msg_type"]
 
     assert anyio.run(main) == "comm_msg"
+
+
+def test_getpass_asks_in_the_notebook(protocol):
+    """Also when it was imported by an earlier cell."""
+    asked = []
+
+    def answer(prompt, *, parent, password=False):
+        asked.append((prompt, password, parent["header"]["msg_id"]))
+        return "secret"
+
+    protocol._raw_input = answer
+    for code in ("from getpass import getpass; a = getpass('first ')", "b = getpass()"):
+        reply, _ = _shown(protocol, code, allow_stdin=True)
+        assert reply["status"] == "ok"
+    assert [(prompt, password) for prompt, password, _ in asked] == [("first ", True), ("Password: ", True)]
+    assert asked[0][2] != asked[1][2]
+
+
+@pytest.mark.parametrize("code", ["exit", "quit()"])
+def test_exit_says_what_to_do_instead(protocol, code):
+    reply, shown = _shown(protocol, code)
+    assert reply["status"] == "ok"
+    assert "close the notebook" in "".join(content.get("text", "") for _, content in shown)

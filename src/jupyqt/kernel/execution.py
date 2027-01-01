@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import builtins
 import contextlib
+import getpass
 import sys
 import traceback
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -40,16 +42,32 @@ def _transform_cell(shell: Any, code: str) -> tuple[str, Any]:
         return code, sys.exc_info()
 
 
+_read_line: ContextVar[Callable[..., str] | None] = ContextVar("read_line", default=None)
+_terminal_getpass = getpass.getpass
+
+
+def _ask_password(prompt: str = "Password: ", stream: Any = None, **options: Any) -> str:
+    """Ask in the running cell's notebook. Cells may keep this function, so it looks up who asks each time."""
+    read_line = _read_line.get()
+    if read_line is None:
+        return _terminal_getpass(prompt, stream, **options)
+    return read_line(prompt, password=True)
+
+
 @contextlib.contextmanager
-def _answering_input(read_line: Callable[[str], str] | None) -> Generator[None]:
-    """Let the cell's ``input()`` ask through *read_line*."""
+def _answering_input(read_line: Callable[..., str] | None) -> Generator[None]:
+    """Let the cell's ``input()`` and ``getpass()`` ask through *read_line*."""
     original = builtins.input
+    asking = _read_line.set(read_line)
     if read_line is not None:
         builtins.input = lambda prompt="": read_line(str(prompt))  # ty: ignore[invalid-assignment]
+        getpass.getpass = _ask_password  # ty: ignore[invalid-assignment]
     try:
         yield
     finally:
         builtins.input = original
+        getpass.getpass = _terminal_getpass
+        _read_line.reset(asking)
 
 
 def _error_content(error: BaseException, shown: list[str] | None) -> dict[str, Any]:
@@ -68,7 +86,7 @@ async def run_cell(
     *,
     silent: bool = False,
     store_history: bool = True,
-    read_line: Callable[[str], str] | None = None,
+    read_line: Callable[..., str] | None = None,
     user_expressions: dict[str, str] | None = None,
 ) -> Execution:
     """Run *code*, sending what it shows to *output* as it comes, then its error if it fails."""
