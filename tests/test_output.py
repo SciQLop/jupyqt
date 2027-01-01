@@ -223,3 +223,40 @@ def test_exit_says_what_to_do_instead(protocol, code):
     reply, shown = _shown(protocol, code)
     assert reply["status"] == "ok"
     assert "close the notebook" in "".join(content.get("text", "") for _, content in shown)
+
+
+@pytest.fixture
+def cell_events(shell):
+    """What the callbacks IPython runs after each cell got, and one that displays something."""
+    from IPython.display import display
+
+    called = []
+    callbacks = {
+        "post_execute": lambda: (called.append("post_execute"), display("from a callback")),
+        "post_run_cell": lambda result: called.append(result.success),
+    }
+    for event, callback in callbacks.items():
+        shell.events.register(event, callback)
+    yield called
+    for event, callback in callbacks.items():
+        shell.events.unregister(event, callback)
+
+
+@pytest.mark.parametrize(("code", "success"), [("x = 1", True), ("1 / 0", False), ("import asyncio; await asyncio.sleep(0)", True)])
+def test_what_runs_after_a_cell_shows_in_that_cell(protocol, cell_events, code, success):
+    _, shown = _shown(protocol, code)
+    assert cell_events == ["post_execute", success]
+    assert "from a callback" in str([content for kind, content in shown if kind == "display_data"])
+
+
+def test_a_silent_cell_runs_post_execute_only(protocol, cell_events):
+    _shown(protocol, "x = 1", silent=True)
+    assert cell_events == ["post_execute"]
+
+
+@pytest.mark.parametrize("end", ["", "\n1 / 0"])
+def test_a_figure_shows_without_plt_show(protocol, end):
+    pytest.importorskip("matplotlib")
+    _, shown = _shown(protocol, "import matplotlib.pyplot as plt\n_ = plt.plot([1, 3, 2])" + end)
+    assert ["image/png" in content["data"] for kind, content in shown if kind == "display_data"] == [True]
+    assert _shown(protocol, "x = 1")[1] == []

@@ -103,6 +103,8 @@ def _activate_matplotlib_inline(shell: InteractiveShell) -> None:
 
         mpl.use("module://matplotlib_inline.backend_inline")
         from matplotlib_inline.backend_inline import configure_inline_support, flush_figures  # noqa: PLC0415
+        # It gives figures their picture format once per process, this is once per shell.
+        configure_inline_support.current_backend = "unset"  # ty: ignore[missing-attribute]
         configure_inline_support(shell, backend="inline")
 
         def _flush_if_inline() -> None:

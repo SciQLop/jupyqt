@@ -79,6 +79,22 @@ def _error_content(error: BaseException, shown: list[str] | None) -> dict[str, A
     }
 
 
+@contextlib.contextmanager
+def _telling_when_done(shell: InteractiveShell, *, silent: bool) -> Generator[list[Any]]:
+    """Trigger IPython's end-of-cell events: matplotlib shows its figures on them.
+
+    ``run_cell`` triggers them, ``run_cell_async`` leaves it to its caller. The
+    list takes the cell's result, and stays empty when the cell was interrupted.
+    """
+    results: list[Any] = []
+    try:
+        yield results
+    finally:
+        shell.events.trigger("post_execute")
+        if results and not silent:
+            shell.events.trigger("post_run_cell", results[0])
+
+
 async def run_cell(
     shell: InteractiveShell,
     code: str,
@@ -94,7 +110,7 @@ async def run_cell(
     expressions: dict[str, Any] = {}
     with showing_in(output):
         try:
-            with _answering_input(read_line):
+            with _answering_input(read_line), _telling_when_done(shell, silent=silent) as done:
                 result = await shell.run_cell_async(
                     code,
                     store_history=store_history,
@@ -102,6 +118,7 @@ async def run_cell(
                     transformed_cell=transformed_cell,
                     preprocessing_exc_tuple=preprocessing_exc_tuple,
                 )
+                done.append(result)
             error = result.error_before_exec or result.error_in_exec
             if error is None:
                 expressions = shell.user_expressions(user_expressions or {})
