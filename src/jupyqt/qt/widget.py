@@ -9,13 +9,15 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QFileDialog, QLabel, QStackedWidget, QWidget
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from PySide6.QtWebEngineCore import QWebEngineFrame, QWebEngineFullScreenRequest
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +63,21 @@ def enable_embedded_pdf(settings: QWebEngineSettings) -> None:
     settings.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, True)  # noqa: FBT003 -- Qt API
 
 
+def enable_browser_features(settings: QWebEngineSettings) -> None:
+    """Let Lab's copy buttons reach the clipboard, and plots and videos go full screen. Off by default in Qt."""
+    for attribute in (
+        QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard,
+        QWebEngineSettings.WebAttribute.JavascriptCanPaste,
+        QWebEngineSettings.WebAttribute.FullScreenSupportEnabled,
+    ):
+        settings.setAttribute(attribute, True)  # noqa: FBT003 -- Qt API
+
+
+def is_web_link(url: QUrl, lab_url: QUrl) -> bool:
+    """Whether *url* leads out of the server Lab runs on."""
+    return url.scheme() == "mailto" or (url.scheme() in {"http", "https"} and url.authority() != lab_url.authority())
+
+
 def watchdog_action(*, booted: bool, load_failed: bool, attempt_age: float, total_age: float) -> str:
     """What the boot watchdog does next: ``stop``, ``give_up``, ``reload`` or ``wait``."""
     if booted:
@@ -78,7 +95,7 @@ def recent_crashes(crash_times: list[float], now: float) -> list[float]:
 
 
 class _PopupPage(QWebEnginePage):
-    """Transient page backing a ``window.open()`` target.
+    """Transient page backing a ``window.open()`` target: a download, or a link for the user's browser.
 
     JupyterLab's *Save and Export Notebook As* opens a blank window and then
     navigates it to the nbconvert download URL. Giving that window a real page on
@@ -90,7 +107,24 @@ class _PopupPage(QWebEnginePage):
     def __init__(self, profile: QWebEngineProfile, parent: QWebEnginePage) -> None:
         """Create a transient page that self-destructs when its load finishes."""
         super().__init__(profile, parent)
-        self.loadFinished.connect(lambda _ok: self.deleteLater())
+        self._lab_page = parent
+        self.loadFinished.connect(self._on_load_finished)
+
+    def acceptNavigationRequest(  # noqa: N802
+        self, url: QUrl | str, _type: QWebEnginePage.NavigationType, _is_main_frame: bool,  # noqa: FBT001
+    ) -> bool:
+        """Hand a web link to the user's browser."""
+        if not is_web_link(QUrl(url), self._lab_page.url()):
+            return True
+        QDesktopServices.openUrl(QUrl(url))
+        self.deleteLater()
+        return False
+
+    def _on_load_finished(self, ok: bool) -> None:  # noqa: FBT001
+        """Nobody sees this page: one that loaded is for the user's browser. A download ends with ok False."""
+        if ok and self.url().scheme() in {"http", "https"}:
+            QDesktopServices.openUrl(self.url())
+        self.deleteLater()
 
 
 class _LabPage(QWebEnginePage):
@@ -123,8 +157,18 @@ class JupyterLabWidget(QStackedWidget):
         self._web_view = QWebEngineView(self)
         self._web_view.setPage(_LabPage(self._web_view))
         enable_embedded_pdf(self._web_view.settings())
+        enable_browser_features(self._web_view.settings())
         self._web_view.loadFinished.connect(self._on_load_finished)
         self._web_view.page().renderProcessTerminated.connect(self._on_render_process_terminated)
+        self._web_view.page().fullScreenRequested.connect(self._on_full_screen_requested)
+        self._web_view.page().printRequested.connect(lambda: self._print(self._web_view.page().mainFrame()))
+        self._web_view.page().printRequestedByFrame.connect(self._print)
+        self._leave_full_screen = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        self._leave_full_screen.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._leave_full_screen.setEnabled(False)
+        self._leave_full_screen.activated.connect(
+            lambda: self._web_view.triggerPageAction(QWebEnginePage.WebAction.ExitFullScreen),
+        )
         QWebEngineProfile.defaultProfile().downloadRequested.connect(
             self._on_download_requested,
         )
@@ -249,6 +293,21 @@ class JupyterLabWidget(QStackedWidget):
         """Open the current URL in the system default browser."""
         if self._url:
             QDesktopServices.openUrl(QUrl(self._url))
+
+    def _on_full_screen_requested(self, request: QWebEngineFullScreenRequest) -> None:
+        """Let a plot or a video fill Lab's view, until Escape.
+
+        simplify: it fills the view, not the screen, which would mean taking the
+        view out of the application's window.
+        """
+        request.accept()
+        self._leave_full_screen.setEnabled(request.toggleOn())
+
+    def _print(self, frame: QWebEngineFrame) -> None:
+        """Save what Lab prints as a PDF: it needs no printer, and the user can print that."""
+        path, _ = QFileDialog.getSaveFileName(self, "Print to PDF", "print.pdf", "PDF (*.pdf)")
+        if path:
+            frame.printToPdf(path)
 
     @staticmethod
     def _on_download_requested(download: Any) -> None:

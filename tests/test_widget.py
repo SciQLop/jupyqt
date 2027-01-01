@@ -14,7 +14,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
-from PySide6.QtCore import SIGNAL
+from PySide6.QtCore import SIGNAL, QUrl
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
@@ -136,3 +136,55 @@ def test_crash_loop_gives_up(lab_widget):
 def test_old_crashes_are_forgotten():
     now = 1000.0
     assert recent_crashes([now - CRASH_WINDOW_S - 1, now - 1], now) == [now - 1]
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """The addresses handed to the user's browser."""
+    urls = []
+    monkeypatch.setattr("jupyqt.qt.widget.QDesktopServices.openUrl", lambda url: urls.append(url.toString()))
+    return urls
+
+
+MAIN_FRAME = LOADED = True
+DOWNLOADED = False
+CLICK = QWebEnginePage.NavigationType.NavigationTypeLinkClicked
+
+
+def test_a_web_link_opens_in_the_users_browser(lab_widget, opened):
+    popup = lab_widget._web_view.page().createWindow(QWebEnginePage.WebWindowType.WebBrowserTab)
+    assert popup.acceptNavigationRequest(QUrl("about:blank"), CLICK, MAIN_FRAME)
+    assert not popup.acceptNavigationRequest(QUrl("https://example.org/a"), CLICK, MAIN_FRAME)
+    assert opened == ["https://example.org/a"]
+
+
+def test_a_page_of_the_server_in_a_new_tab_opens_in_the_users_browser(lab_widget, opened, monkeypatch):
+    popup = lab_widget._web_view.page().createWindow(QWebEnginePage.WebWindowType.WebBrowserTab)
+    monkeypatch.setattr(popup, "url", lambda: QUrl("http://127.0.0.1:1/files/a.html"))
+    popup.loadFinished.emit(DOWNLOADED)  # a download, e.g. a notebook export
+    assert opened == []
+    popup.loadFinished.emit(LOADED)
+    assert opened == ["http://127.0.0.1:1/files/a.html"]
+
+
+def test_lab_may_use_the_clipboard_and_full_screen(lab_widget):
+    settings = lab_widget._web_view.settings()
+    for name in ("JavascriptCanAccessClipboard", "JavascriptCanPaste", "FullScreenSupportEnabled"):
+        assert settings.testAttribute(getattr(QWebEngineSettings.WebAttribute, name)), name
+
+
+def test_escape_leaves_full_screen(lab_widget):
+    request = MagicMock()
+    for on in (True, False):
+        request.toggleOn.return_value = on
+        lab_widget._on_full_screen_requested(request)
+        assert lab_widget._leave_full_screen.isEnabled() is on
+    assert request.accept.call_count == 2
+
+
+def test_printing_saves_a_pdf(lab_widget, monkeypatch, tmp_path):
+    frame = MagicMock()
+    for chosen, printed in (("", 0), (str(tmp_path / "a.pdf"), 1)):
+        monkeypatch.setattr("jupyqt.qt.widget.QFileDialog.getSaveFileName", lambda *_a, chosen=chosen: (chosen, ""))
+        lab_widget._print(frame)
+        assert frame.printToPdf.call_count == printed
