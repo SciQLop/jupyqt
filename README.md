@@ -130,7 +130,6 @@ result = notebook.run_cell(new).result()
 - Cells are named by id, because the user can move them at any time.
 - With `expected`, nothing happens if the cell is no longer what you read: you get a `CellChangedError`.
 - jupyqt asks for no confirmation before an edit or a run. If an agent is behind it, ask the user yourself.
-- Starting the server lists every file under its root directory, so choose a reasonable one.
 
 ## Notebook save and open hooks
 

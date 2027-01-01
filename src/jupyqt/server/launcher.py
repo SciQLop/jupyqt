@@ -42,8 +42,7 @@ _EXCLUDED_MODULES = frozenset({
     "contents",
 })
 
-# Installed by the jupyqt[collaboration] extra, loaded in collaborative mode only:
-# at start they list every file under the root directory.
+# Installed by the jupyqt[collaboration] extra, loaded in collaborative mode only.
 _COLLABORATION_MODULES = frozenset({"file_id", "yjs", "yrooms", "ystore_sqlite"})
 
 
@@ -55,7 +54,10 @@ def _collaboration_config(data_dir: str, on_ready: Callable[[Rooms], None]) -> d
     """
     return {
         "frontend": {"config": {"collaborative": True}},
-        "file_id": {"config": {"db_path": str(Path(data_dir) / "file_id.db")}},
+        "file_id": {
+            "type": "jupyqt.server.file_id:JupyQtFileIdModule",
+            "config": {"db_path": str(Path(data_dir) / "file_id.db")},
+        },
         "ystore_sqlite": {"config": {"db_path": str(Path(data_dir) / "ystore.db")}},
         "jupyqt_collaboration": {
             "type": "jupyqt.server.collaboration:JupyQtCollaborationModule",

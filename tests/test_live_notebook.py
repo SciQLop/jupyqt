@@ -216,3 +216,32 @@ def test_lab_loads_the_collaboration_extensions_only_when_on(shell, monkeypatch,
     config = json.loads(found.group(1))
     assert ("@jupyter/docprovider-extension" in [e["name"] for e in config["federated_extensions"]]) is collaborative
     assert ("@jupyterlab/filebrowser-extension:defaultFileBrowser" in config["disabledExtensions"]) is collaborative
+
+
+def test_starting_does_not_list_the_files(jupyter, monkeypatch):
+    def refuse(*_args, **_options):
+        raise AssertionError("a workspace can hold 100,000 files")
+
+    monkeypatch.setattr("anyio.Path.rglob", refuse)
+    assert _sources(jupyter.open_notebook("n.ipynb")) == ["x = 1"]
+
+
+def test_a_change_made_outside_shows(notebook, path):
+    assert _sources(notebook) == ["x = 1"]
+
+    def changed_outside():
+        path.write_text(path.read_text("utf-8").replace("x = 1", "x = 2"), "utf-8")
+        return _sources(notebook) == ["x = 2"]
+
+    _wait_until(changed_outside)
+
+
+def test_a_renamed_notebook_is_saved_under_its_new_name(notebook, path):
+    notebook.set_source("one", "x = 2").result(10)
+    _wait_until(lambda: _saved(path)["cells"][0]["source"] == "x = 2")
+    time.sleep(1)  # the server learns the saved file's date, by which it recognises it
+    renamed = path.rename(path.with_name("renamed.ipynb"))
+    time.sleep(2)  # it watches the files, and reports changes in batches
+    notebook.set_source("one", "x = 3").result(10)
+    _wait_until(lambda: _saved(renamed)["cells"][0]["source"] == "x = 3")
+    assert not path.exists()
