@@ -1,6 +1,6 @@
 """Jupyverse Contents plugin that fills gaps in the upstream implementation.
 
-Five upstream gaps are patched here:
+These upstream gaps are patched here:
 
 1. `_Contents.write_content` writes the base64-encoded string to disk in the
    `format:"base64"` branch instead of decoding it first, so any binary file
@@ -27,7 +27,16 @@ Five upstream gaps are patched here:
    404, and every file is labelled `text/plain`. JupyterLab's image and PDF
    viewers then cannot open anything.
 
-This module provides a subclass that fixes all five, plus a jupyverse
+6. Renaming or moving a file onto another one replaces it without a word.
+   JupyterLab asks the user first, but only when the server answers 409.
+
+7. Checkpoints can be made but not restored, and two files with the same name
+   in different folders share one.
+
+8. A text file that is not UTF-8 answers 404. It is served as Latin-1 and
+   read-only, since saving it would change its encoding.
+
+This module provides a subclass that fixes them all, plus a jupyverse
 Module that registers it in place of the default fps-contents ContentsModule.
 
 It also runs the host application's notebook hooks (`NOTEBOOK_HOOKS`) when a
@@ -44,6 +53,7 @@ import base64
 import json
 import mimetypes
 import shutil
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
 import structlog
@@ -51,11 +61,11 @@ from anyio import CancelScope, Path, to_thread
 from fastapi import APIRouter, Depends, HTTPException
 from fps import Module
 from fps_contents.routes import _Contents, get_available_path
-from jupyverse_api import App
+from jupyverse_api import App, Router
 from jupyverse_auth import Auth, User
 from jupyverse_contents import Contents
-from jupyverse_contents.models import Content, SaveContent
-from starlette.responses import FileResponse
+from jupyverse_contents.models import Checkpoint, Content, SaveContent
+from starlette.responses import FileResponse, Response
 
 from jupyqt.server.kernelspec import with_jupyqt_kernel
 
@@ -63,7 +73,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from starlette.requests import Request
-    from starlette.responses import Response
 
 logger = structlog.get_logger()
 
@@ -124,7 +133,9 @@ class _JupyQtContents(_Contents):
     """fps-contents _Contents with fixed base64 writes, copy-paste, and /files downloads."""
 
     def __init__(self, app: App, auth: Auth) -> None:
-        """Register the extra GET /files/{path} route on top of the base router."""
+        """Register the routes upstream lacks next to the base router."""
+        # Before upstream's: its POST /api/contents{path} would take this one's requests.
+        Router(app).include_router(self._restore_checkpoint_router(auth))
         super().__init__(app, auth)
         files_router = APIRouter()
         read_user = auth.current_user(permissions={"contents": ["read"]})
@@ -141,6 +152,60 @@ class _JupyQtContents(_Contents):
             return await self._serve_file(path)
 
         self.include_router(files_router)
+
+    def _restore_checkpoint_router(self, auth: Auth) -> APIRouter:
+        router = APIRouter()
+        write_user = auth.current_user(permissions={"contents": ["write"]})
+
+        @router.post("/api/contents/{path:path}/checkpoints/{checkpoint_id}", status_code=204)
+        async def restore_checkpoint(
+            path: str,
+            checkpoint_id: str,  # noqa: ARG001 -- there is only one per file
+            user: User = Depends(write_user),  # noqa: ARG001, B008, FAST002
+        ) -> Response:
+            return await self._restore_checkpoint(path)
+
+        return router
+
+    async def _restore_checkpoint(self, path: str) -> Response:
+        checkpoint = _checkpoint_path(path)
+        if not await checkpoint.is_file():
+            raise HTTPException(status_code=404, detail=f"No checkpoint for {path}")
+        async with self.file_lock(path):
+            await to_thread.run_sync(shutil.copyfile, checkpoint, path)
+        return Response(status_code=204)
+
+    async def create_checkpoint(self, path: str, user: User) -> Checkpoint:  # noqa: ARG002
+        """Keep a copy of the file as it is now."""
+        checkpoint = _checkpoint_path(path)
+        await checkpoint.parent.mkdir(exist_ok=True)
+        await to_thread.run_sync(shutil.copyfile, path, checkpoint)
+        return await _checkpoint_model(checkpoint)
+
+    async def get_checkpoint(self, path: str, user: User) -> list[Checkpoint]:  # noqa: ARG002
+        """List the file's only checkpoint, if it has one."""
+        checkpoint = _checkpoint_path(path)
+        return [await _checkpoint_model(checkpoint)] if await checkpoint.is_file() else []
+
+    async def rename_content(self, path: str, request: Request, user: User) -> Content:  # noqa: ARG002
+        """Rename or move, unless another file has that name already."""
+        new_path = (await request.json())["path"].lstrip("/")
+        source, target = Path(path), Path(new_path)
+        # the same file when only the case changes, on macOS and Windows
+        if await target.exists() and not await target.samefile(source):
+            raise HTTPException(status_code=409, detail=f"{new_path} already exists")
+        await source.rename(target)
+        checkpoint = _checkpoint_path(path)
+        if await checkpoint.is_file():
+            await _checkpoint_path(new_path).parent.mkdir(exist_ok=True)
+            await checkpoint.replace(_checkpoint_path(new_path))
+        return await self.read_content(new_path, get_content=False)
+
+    async def delete_content(self, path: str, user: User) -> Response:
+        """Delete the file and its checkpoint, which another file of that name must not get."""
+        response = await super().delete_content(path, user)
+        await _checkpoint_path(path).unlink(missing_ok=True)
+        return response
 
     async def _serve_file(self, path: str) -> FileResponse:
         rel = path.lstrip("/")
@@ -180,6 +245,10 @@ class _JupyQtContents(_Contents):
         *format* is the requested one (``base64``, ``text``, ``json``). Current
         jupyverse never passes it, so without it the format is sniffed.
         """
+        if content and format == "text" and (text := await _old_encoding_text(path)) is not None:
+            model = await super().read_content(path, get_content=False)
+            served = {"content": text, "format": "text", "mimetype": "text/plain", "writable": False}
+            return model.model_copy(update=served)
         file_format = format or (await _sniff_format(path) if content else None)
         model = await super().read_content(path, bool(content), file_format)
         if model.type == "file":
@@ -214,7 +283,12 @@ class _JupyQtContents(_Contents):
         target = await get_available_path(
             dest_parent / src_path.name, sep="-Copy",
         )
-        await to_thread.run_sync(shutil.copyfile, str(src_path), str(target))
+        if await src_path.is_dir():
+            if await src_path.resolve() in (await target.resolve()).parents:
+                raise HTTPException(status_code=400, detail=f"Cannot copy {src} into itself")
+            await to_thread.run_sync(shutil.copytree, str(src_path), str(target))
+        else:
+            await to_thread.run_sync(shutil.copyfile, str(src_path), str(target))
         return await self.read_content(target, get_content=False)
 
     async def write_content(self, content: SaveContent | dict) -> None:
@@ -266,6 +340,34 @@ def _naming_jupyqt_kernel(model: Content) -> Content:
     content = cast("dict | str", model.content)
     notebook = with_jupyqt_kernel(json.loads(content) if isinstance(content, str) else content)
     return model.model_copy(update={"content": json.dumps(notebook) if isinstance(content, str) else notebook})
+
+
+def _checkpoint_path(path: str) -> Path:
+    """Where the file's checkpoint is: next to it, as jupyter_server does."""
+    file = Path(path)
+    return file.parent / ".ipynb_checkpoints" / f"{file.stem}-checkpoint{file.suffix}"
+
+
+async def _checkpoint_model(checkpoint: Path) -> Checkpoint:
+    modified = datetime.fromtimestamp((await checkpoint.stat()).st_mtime, tz=UTC)
+    return Checkpoint(id="checkpoint", last_modified=modified.isoformat().replace("+00:00", "Z"))
+
+
+async def _old_encoding_text(path: str) -> str | None:
+    """The text of a file that is not UTF-8, None for a UTF-8 or a binary one.
+
+    simplify: every old encoding is read as Latin-1, which never fails but shows
+    wrong accents for e.g. Cyrillic files. Detect the encoding if that matters.
+    """
+    file = Path(path.lstrip("/"))
+    if file.suffix == ".ipynb" or not await file.is_file():
+        return None
+    data = await file.read_bytes()
+    try:
+        data.decode()
+    except UnicodeDecodeError:
+        return None if b"\0" in data else data.decode("latin-1")
+    return None
 
 
 async def _sniff_format(path: str) -> str | None:
