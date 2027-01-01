@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import gc
 from types import SimpleNamespace
 
 import pytest
@@ -17,6 +18,7 @@ def shell(tmp_path, monkeypatch):
     # Use a per-worker temp dir for IPython to avoid SQLite "database is locked"
     # errors when pytest-xdist runs multiple workers concurrently.
     monkeypatch.setenv("IPYTHONDIR", str(tmp_path / "ipython"))
+    gc.collect()  # what earlier tests left warns on stderr when collected, which could be while a cell runs
     s = create_shell()
     yield s
     InteractiveShell.clear_instance()

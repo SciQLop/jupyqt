@@ -4,17 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import secrets
 import socket
+import tempfile
 import threading
+import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from IPython.core.interactiveshell import InteractiveShell
 
     from jupyqt.kernel.thread import KernelThread
+    from jupyqt.server.collaboration import Rooms
 
 
 def _find_free_port() -> int:
@@ -33,8 +39,34 @@ _EXCLUDED_MODULES = frozenset({
     "contents",
 })
 
+# Installed by the jupyqt[collaboration] extra, loaded in collaborative mode only:
+# at start they list every file under the root directory.
+_COLLABORATION_MODULES = frozenset({"file_id", "yjs", "yrooms", "ystore_sqlite"})
 
-def _build_config(port: int) -> dict[str, Any]:
+
+def _collaboration_config(data_dir: str, on_ready: Callable[[Rooms], None]) -> dict[str, dict[str, Any]]:
+    """The modules' settings for the collaborative mode.
+
+    Both databases hold nothing worth keeping once the server stops: file ids are
+    new at each start, and the edit history is stored under them.
+    """
+    return {
+        "frontend": {"config": {"collaborative": True}},
+        "file_id": {"config": {"db_path": str(Path(data_dir) / "file_id.db")}},
+        "ystore_sqlite": {"config": {"db_path": str(Path(data_dir) / "ystore.db")}},
+        "jupyqt_collaboration": {
+            "type": "jupyqt.server.collaboration:JupyQtCollaborationModule",
+            "config": {"on_ready": on_ready},
+        },
+    }
+
+
+def _check_collaboration_is_installed(modules: dict[str, Any]) -> None:
+    if missing := _COLLABORATION_MODULES - set(modules):
+        raise RuntimeError(f"the collaborative mode needs jupyqt[collaboration] (missing: {', '.join(sorted(missing))})")
+
+
+def _build_config(port: int, collaboration: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """Build the fps config dict for jupyverse with our kernel and contents modules."""
     from importlib.metadata import entry_points  # noqa: PLC0415
 
@@ -42,6 +74,7 @@ def _build_config(port: int) -> dict[str, Any]:
         ep.name: {"type": ep.value}
         for ep in entry_points(group="jupyverse.modules")
         if ep.name not in _EXCLUDED_MODULES
+        and (collaboration is not None or ep.name not in _COLLABORATION_MODULES)
     }
     jupyverse_modules["jupyqt_kernel"] = {
         "type": "jupyqt.server.plugin:JupyQtKernelModule",
@@ -55,6 +88,10 @@ def _build_config(port: int) -> dict[str, Any]:
     jupyverse_modules["jupyqt_lab"] = {
         "type": "jupyqt.server.lab:JupyQtLabModule",
     }
+    if collaboration is not None:
+        _check_collaboration_is_installed(jupyverse_modules)
+        for name, settings in collaboration.items():
+            jupyverse_modules[name] = {**jupyverse_modules.get(name, {}), **settings}
     return {
         "jupyverse": {
             "type": "jupyverse_api.main:JupyverseModule",
@@ -86,8 +123,12 @@ class ServerLauncher:
         port: int = 0,
         token: str | None = None,
         cwd: str | None = None,
+        *,
+        collaborative: bool = False,
     ) -> None:
         """Configure the server launcher with shell, optional kernel thread, port, and token."""
+        self._collaborative = collaborative
+        self.rooms: Rooms | None = None
         self._shell = shell
         self._kernel_thread = kernel_thread
         self._port = port if port != 0 else _find_free_port()
@@ -128,6 +169,25 @@ class ServerLauncher:
             and self._error is None
         )
 
+    @property
+    def loop(self) -> asyncio.AbstractEventLoop | None:
+        """The server's event loop, None until it runs."""
+        return self._loop
+
+    def save_theme(self, theme: str) -> None:
+        """Make *theme* the one Lab starts with."""
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self._port}/lab/api/settings/@jupyterlab/apputils-extension:themes",
+            data=json.dumps({"raw": json.dumps({"theme": theme})}).encode(),
+            method="PUT",
+            headers={"Authorization": f"token {self._token}", "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=5):  # noqa: S310
+            pass
+
+    def _receive_rooms(self, rooms: Rooms) -> None:
+        self.rooms = rooms
+
     def start(self) -> None:
         """Launch the server thread and block until the server is ready."""
         self._thread = threading.Thread(target=self._run, daemon=True, name="jupyqt-server")
@@ -149,6 +209,7 @@ class ServerLauncher:
     def _run(self) -> None:
         """Start jupyverse via fps. Runs in the server thread."""
         prev_cwd = Path.cwd()
+        data_dir = tempfile.TemporaryDirectory(prefix="jupyqt-", ignore_cleanup_errors=True)
         try:
             if self._cwd is not None:
                 os.chdir(self._cwd)
@@ -161,7 +222,8 @@ class ServerLauncher:
 
             import fps  # noqa: PLC0415
 
-            config = _build_config(self._port)
+            collaboration = _collaboration_config(data_dir.name, self._receive_rooms) if self._collaborative else None
+            config = _build_config(self._port, collaboration)
             self._root_module = fps.get_root_module(config)
             # Increase timeouts — jupyverse has many modules to prepare
             self._root_module._prepare_timeout = 60
@@ -182,3 +244,4 @@ class ServerLauncher:
             self._started.set()
         finally:
             os.chdir(prev_cwd)
+            data_dir.cleanup()

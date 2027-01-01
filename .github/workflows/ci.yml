@@ -148,6 +148,11 @@ jobs:
         UV_RESOLUTION: ${{ matrix.resolution }}
       run: make setup
 
+    # Its tests are skipped without it, as in the lowest-direct jobs.
+    - name: Install the collaborative mode
+      if: matrix.resolution == 'highest'
+      run: uv sync --extra collaboration
+
     - name: Download objects inventory
       uses: actions/download-artifact@v4
       with:

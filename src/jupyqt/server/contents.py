@@ -161,6 +161,13 @@ class _JupyQtContents(_Contents):
             return await self._copy_content(path, body["copy_from"])
         return await super().create_content(path, request, user)
 
+    async def read_content(self, path: str | Path, get_content: bool, *args: Any, **kwargs: Any) -> Content:  # noqa: FBT001 -- upstream's signature
+        """Read for the collaborative mode's rooms, which serve notebooks to Lab without get_content."""
+        model = await super().read_content(path, get_content, *args, **kwargs)
+        if model.type == "notebook" and model.content is not None:
+            return _naming_jupyqt_kernel(model)
+        return model
+
     async def get_content(
         self,
         path: str,
@@ -174,7 +181,7 @@ class _JupyQtContents(_Contents):
         jupyverse never passes it, so without it the format is sniffed.
         """
         file_format = format or (await _sniff_format(path) if content else None)
-        model = await self.read_content(path, bool(content), file_format)
+        model = await super().read_content(path, bool(content), file_format)
         if model.type == "file":
             model = _with_file_format(model, file_format)
         if content and model.type == "notebook":

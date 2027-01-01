@@ -4,13 +4,19 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from jupyqt.cells import CellRunner
 from jupyqt.kernel.shell import create_shell
 from jupyqt.kernel.thread import KernelThread
 from jupyqt.qt.proxy import MainThreadInvoker, QtProxy
 
 if TYPE_CHECKING:
+    import concurrent.futures
+    from collections.abc import Callable
+
     from IPython.core.interactiveshell import InteractiveShell
 
+    from jupyqt.cells import CellResult
+    from jupyqt.live_notebook import Collaborator, LiveNotebook
     from jupyqt.server.contents import NotebookHooks
     from jupyqt.server.launcher import ServerLauncher
 
@@ -26,10 +32,17 @@ class EmbeddedJupyter:
         layout.addWidget(jupyter.widget())    # starts server on first call
     """
 
-    def __init__(self) -> None:
-        """Create a new EmbeddedJupyter instance with a kernel and invoker."""
+    def __init__(self, *, collaborative: bool = False) -> None:
+        """Create a new EmbeddedJupyter instance with a kernel and invoker.
+
+        *collaborative* lets the application edit notebooks live, next to the user
+        (see :meth:`open_notebook`). It needs the ``jupyqt[collaboration]`` extra.
+        """
+        self._collaborative = collaborative
+        self._theme: str | None = None
         self._shell = create_shell()
         self._kernel_thread = KernelThread(self._shell)
+        self._cells = CellRunner(self._kernel_thread)
         self._invoker = MainThreadInvoker()
         self._launcher = None
         self._widget = None
@@ -69,8 +82,22 @@ class EmbeddedJupyter:
         from jupyqt.server.contents import NOTEBOOK_HOOKS  # noqa: PLC0415
         return NOTEBOOK_HOOKS
 
+    @property
+    def invoker(self) -> MainThreadInvoker:
+        """Calls a function on the Qt main thread, from any thread, and returns its result."""
+        return self._invoker
+
+    def run_cell(
+        self, code: str, on_start: Callable[[], None] | None = None,
+    ) -> concurrent.futures.Future[CellResult]:
+        """Run *code* in the notebooks' kernel, without waiting for it.
+
+        *on_start* is called on the kernel thread once the cells before this one are done.
+        """
+        return self._cells.submit(code, on_start)
+
     def interrupt(self) -> None:
-        """Raise KeyboardInterrupt in the kernel thread to stop a running cell."""
+        """Stop the running cell, whoever started it; does nothing when none runs."""
         self._kernel_thread.interrupt()
 
     def push(self, variables: dict[str, Any]) -> None:
@@ -96,8 +123,12 @@ class EmbeddedJupyter:
         if not self._started:
             raise RuntimeError("Call start() before requesting widget or browser")
         from jupyqt.server.launcher import ServerLauncher  # noqa: PLC0415
-        launcher = ServerLauncher(self._shell, self._kernel_thread, port=self._port, cwd=self._cwd)
+        launcher = ServerLauncher(
+            self._shell, self._kernel_thread, port=self._port, cwd=self._cwd, collaborative=self._collaborative,
+        )
         launcher.start()
+        if self._theme is not None:
+            launcher.save_theme(self._theme)
         self._launcher = launcher
         return launcher
 
@@ -126,6 +157,38 @@ class EmbeddedJupyter:
         widget = self._lab_widget()
         widget.open_file(path, lab_url)
         return widget
+
+    def open_notebook(self, path: str, collaborator: Collaborator | None = None) -> LiveNotebook:
+        """Edit the notebook at *path*, relative to the server's root, live with the user.
+
+        Lab shows *collaborator*, if given, among the people working on it. Needs
+        ``EmbeddedJupyter(collaborative=True)``.
+        """
+        if not self._collaborative:
+            raise RuntimeError("open_notebook() needs EmbeddedJupyter(collaborative=True)")
+        launcher = self._ensure_server()
+        if launcher.rooms is None or launcher.loop is None:
+            raise RuntimeError("the server has no shared notebooks")
+        from jupyqt.live_notebook import LiveNotebook  # noqa: PLC0415
+        return LiveNotebook(path, launcher.rooms, launcher.loop, self._cells, collaborator)
+
+    def run_in_lab(self, script: str, answer: Callable[[Any], None] | None = None) -> None:
+        """Run JavaScript in Lab's page; *answer* gets its value, None when Lab was never shown.
+
+        Lab's application object is ``window.jupyterapp`` once Lab has started.
+        """
+        if self._widget is not None:
+            self._widget.run_javascript(script, answer)
+        elif answer is not None:
+            answer(None)
+
+    def set_theme(self, theme: str) -> None:
+        """Use a Lab theme, e.g. ``"JupyterLab Dark"``, now and at each start of the server."""
+        self._theme = theme
+        if self._launcher is not None and self._launcher.is_running:
+            self._launcher.save_theme(theme)
+        if self._widget is not None:
+            self._widget.set_theme(theme)
 
     def _lab_widget(self) -> Any:
         """Return the widget, creating it if needed, without navigating it."""

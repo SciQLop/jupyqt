@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gc
 import sys
 import threading
 import time
@@ -25,7 +24,6 @@ def kernel_thread(shell):
 
 @pytest.fixture
 def protocol(shell, kernel_thread):
-    gc.collect()  # what earlier tests left warns when collected, which could be while a cell runs
     protocol = KernelProtocol(shell, kernel_thread=kernel_thread)
     yield protocol
     protocol.close()

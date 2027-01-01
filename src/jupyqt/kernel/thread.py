@@ -103,11 +103,15 @@ class KernelThread:
         self._loop.call_soon_threadsafe(_wrapper)
         return future.result(timeout=timeout)
 
-    def run_coroutine(self, coro: Awaitable[T]) -> T:
-        """Schedule a coroutine on the kernel thread's loop, blocking until done."""
+    def submit(self, coro: Awaitable[T]) -> concurrent.futures.Future[T]:
+        """Schedule a coroutine on the kernel thread's loop, where :meth:`interrupt` can stop it."""
         if self._loop is None:
             raise RuntimeError("KernelThread is not running")
-        return asyncio.run_coroutine_threadsafe(self._interruptible(coro), self._loop).result()
+        return asyncio.run_coroutine_threadsafe(self._interruptible(coro), self._loop)
+
+    def run_coroutine(self, coro: Awaitable[T]) -> T:
+        """Schedule a coroutine on the kernel thread's loop, blocking until done."""
+        return self.submit(coro).result()
 
     async def _interruptible(self, coro: Awaitable[T]) -> T:
         """Await *coro* in a task that :meth:`interrupt` can cancel."""
