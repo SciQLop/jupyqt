@@ -248,12 +248,12 @@ class _Room(YRoom):
         if merged.conflicts:
             numbers = ", ".join(map(str, merged.conflicts))
             self._notify(
-                f"{path} was changed by another program while you edited the same cell. "
+                f"Another program and you both changed the same cell of {path}. "
                 f"Both versions are kept: the other one is just below cell {numbers}.",
             )
         elif isinstance(room.now, str) and room.now != room.was and file.now not in (file.was, room.now):
             copy = await self._contents.keep_copy(path, file.now)
-            self._notify(f"{path} was changed by another program while you edited it. Its version is saved as {copy}.")
+            self._notify(f"Another program and you both changed {path}. Yours is kept, the other version is saved as {copy}.")
 
 
 class JupyQtRoomsModule(YRoomsModule):
