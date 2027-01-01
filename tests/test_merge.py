@@ -148,3 +148,24 @@ def test_nothing_typed_or_written_is_ever_lost():
         assert set(new) <= set(_sources(merged))
         ids = [cell["id"] for cell in merged.content["cells"]]
         assert len(ids) == len(set(ids))
+
+
+@pytest.mark.parametrize(("room", "file", "trusted"), [
+    (_ran("a", "same"), _ran("a", "same"), True),
+    (_ran("typed", "room"), _ran("a", "same"), True),
+    (_ran("a", "same"), _ran("a", "file"), False),
+    (_ran("a", "same"), _ran("edited", "same"), False),
+])
+def test_what_comes_from_the_file_is_not_trusted(room, file, trusted):
+    """Lab runs the HTML and JavaScript of a trusted cell's outputs."""
+    was = _ran("a", "same")
+    (cell,) = merge_notebooks(
+        Side(*(_notebook([{**cell, "metadata": {"trusted": True}}]) for cell in (was, room))),
+        Side(*(_notebook([{**cell, "metadata": {"trusted": False}}]) for cell in (was, file))),
+    ).content["cells"]
+    assert cell["metadata"]["trusted"] is trusted
+
+
+def test_a_conflicting_version_from_the_file_is_not_trusted():
+    _, other = _merge("a", [_cell("a", "room")], [_cell("a", "file", metadata={"trusted": True})]).content["cells"]
+    assert other["metadata"]["trusted"] is False

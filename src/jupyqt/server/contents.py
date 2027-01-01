@@ -55,6 +55,7 @@ import mimetypes
 import shutil
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
+from uuid import uuid4
 
 import structlog
 from anyio import CancelScope, Path, to_thread
@@ -179,8 +180,7 @@ class _JupyQtContents(_Contents):
     async def create_checkpoint(self, path: str, user: User) -> Checkpoint:  # noqa: ARG002
         """Keep a copy of the file as it is now."""
         checkpoint = _checkpoint_path(path)
-        await checkpoint.parent.mkdir(exist_ok=True)
-        await to_thread.run_sync(shutil.copyfile, path, checkpoint)
+        await _copy_to_checkpoint(path, checkpoint)
         return await _checkpoint_model(path, _SAVED)
 
     async def get_checkpoint(self, path: str, user: User) -> list[Checkpoint]:  # noqa: ARG002
@@ -195,8 +195,7 @@ class _JupyQtContents(_Contents):
         """Keep a copy of a file about to be saved on its own after each change."""
         copy = _checkpoint_path(path, _OPENED)
         try:
-            await copy.parent.mkdir(exist_ok=True)
-            await to_thread.run_sync(shutil.copyfile, path, copy)
+            await _copy_to_checkpoint(path, copy)
         except OSError as error:  # e.g. a read-only folder
             logger.warning("No way back to the file as opened", path=path, error=str(error))
         else:
@@ -383,6 +382,16 @@ def _checkpoint_path(path: str, kind: str = _SAVED) -> Path:
     """Where the file's checkpoint is: next to it, as jupyter_server does."""
     file = Path(path)
     return file.parent / ".ipynb_checkpoints" / f"{file.stem}-{_OPENED if kind == _OPENED else _SAVED}{file.suffix}"
+
+
+async def _copy_to_checkpoint(path: str, checkpoint: Path) -> None:
+    await checkpoint.parent.mkdir(exist_ok=True)
+    copy = checkpoint.with_name(f".{uuid4().hex}")
+    try:
+        await to_thread.run_sync(shutil.copyfile, path, copy)
+        await copy.replace(checkpoint)  # keeps the old one if the copy fails, and does not write through a link
+    finally:
+        await copy.unlink(missing_ok=True)
 
 
 async def _checkpoint_model(path: str, kind: str) -> Checkpoint:

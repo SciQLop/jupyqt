@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import urllib.error
 import urllib.request
 from urllib.parse import quote
@@ -94,3 +95,27 @@ def test_old_encodings_open_read_only(ask, root):
     status, model = ask("GET", "old.txt", query="?type=file&content=1&format=text")
     assert (status, model["content"], model["writable"]) == (200, "température °C", False)
     assert ask("GET", "raw.bin", query="?type=file&content=1&format=text")[0] == 404
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need special rights on Windows")
+@pytest.mark.parametrize("kind", ["checkpoint", "opened"])
+def test_a_checkpoint_does_not_write_through_a_link(tmp_path, monkeypatch, kind):
+    import asyncio
+
+    from jupyverse_auth import User
+
+    from jupyqt.server.contents import _JupyQtContents
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "n.ipynb").write_text("notebook", encoding="utf-8")
+    (tmp_path / "precious").write_text("precious", encoding="utf-8")
+    (tmp_path / ".ipynb_checkpoints").mkdir()
+    checkpoint = tmp_path / ".ipynb_checkpoints" / f"n-{kind}.ipynb"
+    checkpoint.symlink_to(tmp_path / "precious")
+    contents = _JupyQtContents.__new__(_JupyQtContents)
+    contents._kept_as_opened = set()
+    keep = contents.keep_as_opened("n.ipynb") if kind == "opened" else contents.create_checkpoint("n.ipynb", User())
+    asyncio.run(keep)
+    assert (tmp_path / "precious").read_text(encoding="utf-8") == "precious"
+    assert checkpoint.read_text(encoding="utf-8") == "notebook"
+    assert [file.name for file in checkpoint.parent.iterdir()] == [checkpoint.name]

@@ -118,6 +118,8 @@ def _merge_cell(room_was: Cell | None, room: Cell | None, file_was: Cell | None,
     run = _run(file if ran_in_file_only else text)
     metadata = _merge_values(*((cell or {}).get("metadata", {}) for cell in (room_was, room, file_was, file)))
     merged = {key: value for key, value in text.items() if key not in _RUN} | run | {"metadata": metadata}
+    if text is file or (ran_in_file_only and _run(file) != _run(room)):
+        metadata["trusted"] = False  # Lab runs the scripts in a trusted cell's outputs: only for what the user ran
     if "id" in room:
         merged["id"] = room["id"]
     return [merged, _from_file(file)] if conflict else [merged]
@@ -125,7 +127,7 @@ def _merge_cell(room_was: Cell | None, room: Cell | None, file_was: Cell | None,
 
 def _from_file(cell: Cell) -> Cell:
     metadata = cell.get("metadata", {})
-    return {**cell, "id": str(uuid4()), "metadata": {**metadata, "tags": [*metadata.get("tags", []), FROM_FILE]}}
+    return {**cell, "id": str(uuid4()), "metadata": {**metadata, "tags": [*metadata.get("tags", []), FROM_FILE], "trusted": False}}
 
 
 def _merge_values(room_was: Any, room: Any, file_was: Any, file: Any) -> Any:
