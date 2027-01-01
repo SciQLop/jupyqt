@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 
@@ -47,6 +48,13 @@ def _wait_until(condition, timeout=5):
         time.sleep(0.05)
 
 
+def _saved(path):
+    """The notebook on disk, an empty one while it is being written."""
+    with contextlib.suppress(json.JSONDecodeError):
+        return json.loads(path.read_text("utf-8"))
+    return {"cells": [{"source": None, "outputs": None}], "metadata": None}
+
+
 def _sources(notebook):
     return [cell["source"] for cell in notebook.cells().result(10)]
 
@@ -60,7 +68,7 @@ def test_edits_are_shared_and_saved(jupyter, notebook, path):
     assert _sources(other) == expected
     other.delete_cell("one").result(5)
     assert _sources(notebook) == [expected[0], expected[2]]
-    _wait_until(lambda: [c["source"] for c in json.loads(path.read_text("utf-8"))["cells"]] == [expected[0], expected[2]])
+    _wait_until(lambda: [c["source"] for c in _saved(path)["cells"]] == [expected[0], expected[2]])
     assert [file.name for file in path.parent.iterdir()] == ["n.ipynb"]
 
 
@@ -91,7 +99,7 @@ def test_running_a_cell_shows_its_output_live(jupyter, notebook, path):
     assert result.success
     assert outputs()[0]["text"] == "é early\nlate\n"
     assert outputs() == result.outputs
-    _wait_until(lambda: json.loads(path.read_text("utf-8"))["cells"][-1]["outputs"] == result.outputs)
+    _wait_until(lambda: _saved(path)["cells"][-1]["outputs"] == result.outputs)
 
 
 def test_running_again_replaces_the_output_and_errors_show(notebook):
@@ -126,7 +134,7 @@ def test_saving_runs_the_save_hooks(jupyter, notebook, path):
     jupyter.notebook_hooks.add_save_hook(lambda _path, saved: {**saved, "metadata": {"stamp": "1.2"}})
     try:
         notebook.insert_cell("y = 1").result(10)
-        _wait_until(lambda: json.loads(path.read_text("utf-8"))["metadata"] == {"stamp": "1.2"})
+        _wait_until(lambda: _saved(path)["metadata"] == {"stamp": "1.2"})
     finally:
         jupyter.notebook_hooks.clear()
 
