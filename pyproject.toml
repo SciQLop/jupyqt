@@ -35,6 +35,12 @@ dependencies = [
     "PySide6>=6.8",
 ]
 
+[project.optional-dependencies]
+# Edit notebooks live from the application, next to the user.
+collaboration = [
+    "jupyverse[collaboration,jupyterlab]>=0.15",
+]
+
 [project.urls]
 Homepage = "https://SciQLop.github.io/jupyqt"
 Documentation = "https://SciQLop.github.io/jupyqt"

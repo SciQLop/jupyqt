@@ -12,6 +12,7 @@ Embed JupyterLab in PySide6 applications — no ipykernel, no ZMQ, no qasync.
 - **Top-level `await`** — async/await works in notebook cells out of the box
 - **Qt proxy** — safely manipulate Qt widgets from notebook code
 - **jupyverse server** — full JupyterLab UI via QWebEngineView or external browser
+- **Live notebooks** (optional) — your application, or an AI agent in it, edits and runs cells next to the user
 
 ## Installation
 
@@ -24,6 +25,8 @@ With [`uv`](https://docs.astral.sh/uv/):
 ```bash
 uv add jupyqt
 ```
+
+To edit notebooks live from your application, install `jupyqt[collaboration]`.
 
 ## Quick start
 
@@ -84,6 +87,51 @@ When Lab is already running it opens the file without reloading the page.
 Otherwise it loads Lab straight on that file. It returns the same widget as
 `widget()`.
 
+## Running code from the application
+
+`run_cell()` runs code in the notebooks' kernel, in turn with their cells, and
+returns a `concurrent.futures.Future` at once:
+
+```python
+future = jupyter.run_cell("print('hi'); 6 * 7")
+result = future.result()   # not on the Qt main thread if the code uses wrapped Qt objects
+result.success, result.error, result.outputs   # outputs as a notebook stores them
+```
+
+`interrupt()` stops the running cell, whoever started it.
+
+## Driving Lab
+
+```python
+jupyter.set_theme("JupyterLab Dark")   # now, and each time the server starts
+jupyter.run_in_lab("window.jupyterapp.commands.execute('docmanager:save-all'); true")
+```
+
+## Editing notebooks live, next to the user
+
+With `jupyqt[collaboration]`, your application can work in a notebook the user
+has open, for example on behalf of an AI agent. It sees what the user typed,
+saved or not. Your edits show at once, and the user's undo leaves them alone.
+
+```python
+from jupyqt.live_notebook import Collaborator
+
+jupyter = EmbeddedJupyter(collaborative=True)
+...
+notebook = jupyter.open_notebook("analysis.ipynb", Collaborator("My agent"))
+
+cells = notebook.cells().result()
+new = notebook.insert_cell("plot(data)").result()
+notebook.set_source(cells[0]["id"], "x = 2", expected=cells[0]["source"]).result()
+result = notebook.run_cell(new).result()
+```
+
+- Every method returns a `concurrent.futures.Future`; use `asyncio.wrap_future` to await it.
+- Cells are named by id, because the user can move them at any time.
+- With `expected`, nothing happens if the cell is no longer what you read: you get a `CellChangedError`.
+- jupyqt asks for no confirmation before an edit or a run. If an agent is behind it, ask the user yourself.
+- Starting the server lists every file under its root directory, so choose a reasonable one.
+
 ## Notebook save and open hooks
 
 Run your own code when a notebook is saved or opened, for example to stamp
@@ -136,5 +184,7 @@ Three threads, no shared event loop, no reentrancy.
 
 ## Known limitations
 
+- **Restarting the kernel keeps its variables.** The kernel lives in your application's process, and a real restart would also wipe the objects you pushed to it.
+- **JupyterLab's debugger isn't available.**
 - **Concurrent uploads to the same path aren't safe.** The file-browser upload handler assembles chunked uploads by path, not by upload session — re-dragging the same file while an upload is still in flight, or retried/out-of-order chunks, can silently produce a corrupted file. Uploading distinct files concurrently is unaffected.
 - **PDF / WebPDF notebook export need extra tooling nbconvert doesn't bundle.** "Export Notebook As → PDF" requires a LaTeX toolchain (e.g. TeX Live with `xelatex`) on the host machine; "WebPDF" requires Playwright. Neither is installed by jupyqt — install them separately if you need those export formats. HTML, Markdown, and script export work out of the box.

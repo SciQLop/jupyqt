@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
@@ -13,6 +13,9 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QFileDialog, QLabel, QStackedWidget, QWidget
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 log = logging.getLogger(__name__)
 
@@ -228,6 +231,19 @@ class JupyterLabWidget(QStackedWidget):
                 self.load(tree_url)
 
         self._web_view.page().runJavaScript(_open_file_js(path), 0, fall_back_unless_opened)
+
+    def run_javascript(self, script: str, answer: Callable[[Any], None] | None = None) -> None:
+        """Run *script* in Lab's page; *answer* gets its value.
+
+        Lab's application object is ``window.jupyterapp`` once Lab has started.
+        """
+        self._web_view.page().runJavaScript(script, 0, answer or (lambda _value: None))
+
+    def set_theme(self, theme: str) -> None:
+        """Change the theme of a running Lab; does nothing when Lab is not running."""
+        self.run_javascript(
+            f"window.jupyterapp?.commands.execute('apputils:change-theme', {{theme: {json.dumps(theme)}}}); true",
+        )
 
     def open_in_browser(self) -> None:
         """Open the current URL in the system default browser."""

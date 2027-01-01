@@ -21,7 +21,7 @@ class FakeLauncher:
 
     instances: ClassVar[list[FakeLauncher]] = []
 
-    def __init__(self, shell, kernel_thread=None, port=0, cwd=None):
+    def __init__(self, shell, kernel_thread=None, port=0, cwd=None, **_options):
         self.shell = shell
         self.kernel_thread = kernel_thread
         self.cwd = cwd
