@@ -187,3 +187,22 @@ def test_each_print_shows_as_it_comes(jupyter, notebook):
         assert not running.done()
         step.set()
     assert running.result(5).success
+
+
+@pytest.mark.parametrize("collaborative", [False, True])
+def test_lab_loads_the_collaboration_extensions_only_when_on(shell, monkeypatch, path, collaborative):
+    """Installed but off, they kept every notebook from loading."""
+    import re
+    import urllib.request
+
+    monkeypatch.setattr("jupyqt.api.create_shell", lambda: shell)
+    embedded = EmbeddedJupyter(collaborative=collaborative)
+    embedded.start(cwd=str(path.parent))
+    try:
+        with urllib.request.urlopen(embedded._ensure_server().url, timeout=5) as answer:
+            page = answer.read().decode()
+    finally:
+        embedded.shutdown()
+    config = json.loads(re.search(r'<script id="jupyter-config-data"[^>]*>(.*?)</script>', page, re.DOTALL).group(1))
+    assert ("@jupyter/docprovider-extension" in [e["name"] for e in config["federated_extensions"]]) is collaborative
+    assert ("@jupyterlab/filebrowser-extension:defaultFileBrowser" in config["disabledExtensions"]) is collaborative
