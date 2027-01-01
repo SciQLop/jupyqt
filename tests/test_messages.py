@@ -67,3 +67,11 @@ def test_buffers_preserved():
     _, parts = feed_identities(serialized)
     restored = deserialize_message(parts)
     assert len(restored["buffers"]) == 2
+
+
+def test_messages_are_dated():
+    """Without a date, fps-kernels fails on a client of the older websocket protocol, and the server stops."""
+    from datetime import datetime
+
+    date = create_message("status")["header"]["date"]
+    assert datetime.fromisoformat(date).utcoffset() is not None
