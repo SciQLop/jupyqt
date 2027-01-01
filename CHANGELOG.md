@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 <!-- insertion marker -->
+## [0.8.1](https://github.com/jeandet/jupyqt/releases/tag/0.8.1) - 2027-01-01
+
+<small>[Compare with 0.8.0](https://github.com/jeandet/jupyqt/compare/0.8.0...0.8.1)</small>
+
+### Bug Fixes
+
+- lose neither typing nor outside changes in collaborative mode ([23c3a3f](https://github.com/jeandet/jupyqt/commit/23c3a3f8818170220c9ccb4dedc0387102b36f74) by Alexis Jeandet). Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+- keep the server alive when an open notebook's file disappears ([d5ebb69](https://github.com/jeandet/jupyqt/commit/d5ebb69c6c42d0be1fd4791e116d4e5fd7a7a222) by Alexis Jeandet). Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+- start the collaborative mode at once in a large folder ([ca4199e](https://github.com/jeandet/jupyqt/commit/ca4199ee28c45d2d23cb853d755ae7d62ad8a395) by Alexis Jeandet). Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+- start Lab even when its theme cannot be saved ([a1989b9](https://github.com/jeandet/jupyqt/commit/a1989b9ad961792ca1122fb02519f3811c8001bc) by Alexis Jeandet). Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+- show figures without plt.show(), and run the end-of-cell callbacks ([f712020](https://github.com/jeandet/jupyqt/commit/f712020cfb36e26c310b868789c5279dbaa26b60) by Alexis Jeandet). Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
 ## [0.8.0](https://github.com/jeandet/jupyqt/releases/tag/0.8.0) - 2027-01-01
 
 <small>[Compare with 0.7.2](https://github.com/jeandet/jupyqt/compare/0.7.2...0.8.0)</small>
