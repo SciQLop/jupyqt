@@ -53,7 +53,7 @@ def _saved(path):
     """The notebook on disk, an empty one while it is being written."""
     with contextlib.suppress(json.JSONDecodeError):
         return json.loads(path.read_text("utf-8"))
-    return {"cells": [{"source": None, "outputs": None}], "metadata": None}
+    return {"cells": [{"source": None, "outputs": None}], "metadata": {}}
 
 
 def _sources(notebook):
@@ -326,6 +326,7 @@ def test_a_renamed_notebook_is_followed(jupyter, path, new_name):
     notebook.set_source("one", "x = 3").result(10)
     _wait_until(lambda: _saved(renamed)["cells"][0]["source"] == "x = 3")
     assert not path.exists()
+    time.sleep(0.3)  # the save is complete
     _change_outside(renamed, "x = 3", "x = 4")
     _wait_until(lambda: _sources(notebook) == ["x = 4"])
 
