@@ -136,6 +136,7 @@ class _JupyQtContents(_Contents):
     def __init__(self, app: App, auth: Auth) -> None:
         """Register the routes upstream lacks next to the base router."""
         self._kept_as_opened: set[str] = set()
+        self._restored: set[str] = set()
         # Before upstream's: its POST /api/contents{path} would take this one's requests.
         Router(app).include_router(self._restore_checkpoint_router(auth))
         super().__init__(app, auth)
@@ -175,7 +176,14 @@ class _JupyQtContents(_Contents):
             raise HTTPException(status_code=404, detail=f"No checkpoint for {path}")
         async with self.file_lock(path):
             await to_thread.run_sync(shutil.copyfile, checkpoint, path)
+            self._restored.add(path)
         return Response(status_code=204)
+
+    def was_restored(self, path: str) -> bool:
+        """Whether the user asked for a checkpoint since the last call: the file's older content is then no mistake."""
+        restored = path in self._restored
+        self._restored.discard(path)
+        return restored
 
     async def create_checkpoint(self, path: str, user: User) -> Checkpoint:  # noqa: ARG002
         """Keep a copy of the file as it is now."""

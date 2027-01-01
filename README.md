@@ -136,6 +136,7 @@ Another program can change the file meanwhile, and both changes are kept:
 
 - Changes to different cells are merged. So are cells added, moved or deleted on one side.
 - If both sides edited the same cell, yours stays and the file's version goes in a new cell below it, tagged `from-file`. Lab shows a message.
+- The same holds for a program that read the file before your last edits, and writes it back without them. If it writes back an older version as it was, like `git checkout`, what you typed since is kept next to it and Lab shows a message.
 - For a text file changed on both sides, the other version is saved next to it, as `name-from-file.txt`.
 - **File > Revert Notebook to Checkpoint** offers your last save, and the notebook as it was when you opened it.
 

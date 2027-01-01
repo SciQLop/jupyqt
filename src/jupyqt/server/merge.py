@@ -6,6 +6,8 @@ differ from the document on purpose, which is a change of neither.
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any
@@ -53,6 +55,43 @@ def merge_notebooks(room: Side, file: Side) -> Merged:
         cells += merged
     rest = _merge_values(*(_without_cells(notebook) for notebook in (room.was, room.now, file.was, file.now)))
     return Merged({**rest, "cells": cells}, tuple(conflicts))
+
+
+def keep_both(room: Notebook, file: Notebook) -> Merged:
+    """All the cells of two notebooks, the file's version below the room's where they differ."""
+    room_cells = _named(room["cells"], {})
+    file_cells = _named(file["cells"], room_cells)
+    names = list(room_cells), list(room_cells), list(file_cells), list(file_cells)
+    cells: list[Cell] = []
+    conflicts = []
+    for name in _order(*names):
+        ours, theirs = room_cells.get(name), file_cells.get(name)
+        cells.append(ours or theirs or {})
+        if ours and theirs and _text(ours) != _text(theirs):
+            conflicts.append(len(cells))
+            cells.append(_from_file(theirs))
+    return Merged({**room, "cells": cells}, tuple(conflicts))
+
+
+def distance(version: Any, file: Any) -> float:
+    """How unlikely it is that a program started from *version* to write *file*. 0 when they are the same.
+
+    A word that is gone counts more than a new one: a program that had read what the user typed would have kept it.
+    """
+    old, new = _sources(version), _sources(file)
+    if old == new:
+        return 0
+    gone, come = Counter(old) - Counter(new), Counter(new) - Counter(old)
+    words_gone, words_come = _words(gone), _words(come)
+    return 1 + (words_gone - words_come).total() + (words_come - words_gone).total() / 2
+
+
+def _sources(content: Any) -> list[str]:
+    return ["".join(cell["source"]) for cell in content["cells"]] if isinstance(content, dict) else [content]
+
+
+def _words(sources: Counter[str]) -> Counter[str]:
+    return Counter(word for source in sources.elements() for word in re.findall(r"\w+|[^\w\s]", source))
 
 
 def _without_cells(notebook: Notebook) -> Notebook:
@@ -113,7 +152,7 @@ def _merge_cell(room_was: Cell | None, room: Cell | None, file_was: Cell | None,
         kept, edited = (file, file_edited) if room is None else (room, room_edited)
         return [kept] if kept is not None and edited else []
     conflict = room_edited and file_edited and _text(room) != _text(file)
-    text = file if file_edited and not conflict else room
+    text = file if file_edited and not room_edited else room
     ran_in_file_only = not room_edited and not file_edited and _run(room) == _run(room_was or {})
     run = _run(file if ran_in_file_only else text)
     metadata = _merge_values(*((cell or {}).get("metadata", {}) for cell in (room_was, room, file_was, file)))

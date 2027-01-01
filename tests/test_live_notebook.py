@@ -307,6 +307,44 @@ def test_changes_to_different_cells_are_both_kept(notebook, path, moment):
     _wait_until(lambda: _sources(notebook) == both)
 
 
+@pytest.mark.parametrize(("typed", "program", "expected"), [
+    ("edit", lambda cells: [*cells, _code("new", "PROGRAM")], ["one USER", "two", "PROGRAM"]),
+    ("add", lambda cells: [cells[0], {**cells[1], "source": "two PROGRAM"}], ["one", "USER", "two PROGRAM"]),
+    ("edit", lambda cells: [{**cells[0], "source": "one PROGRAM"}, cells[1]], ["one USER", "one PROGRAM", "two"]),
+    ("edit", lambda cells: cells, ["one USER", "one", "two"]),  # the older file as it was, as git checkout does
+    ("add", lambda cells: cells, ["one", "USER", "two"]),
+])
+def test_a_program_that_writes_back_an_older_version(jupyter, path, typed, program, expected):
+    old = {"cells": [_code("1", "one"), _code("2", "two")], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}
+    path.write_text(json.dumps(old))
+    notebook = jupyter.open_notebook("n.ipynb")
+    (notebook.set_source("1", "one USER") if typed == "edit" else notebook.insert_cell("USER", 1)).result(10)
+    _wait_until(lambda: "USER" in path.read_text("utf-8"))
+    time.sleep(0.5)
+    path.write_text(json.dumps({**old, "cells": program(old["cells"])}))
+    _wait_until(lambda: _sources(notebook) == expected)
+    _wait_until(lambda: [cell["source"] for cell in _saved(path)["cells"]] == expected)
+
+
+def test_an_older_version_shows_when_nothing_was_typed_since(notebook, path):
+    _sources(notebook)
+    old = path.read_text("utf-8")
+    time.sleep(1.5)
+    _add_outside(path, _code("two", "y = 1"))
+    _wait_until(lambda: _sources(notebook) == ["x = 1", "y = 1"])
+    time.sleep(0.5)
+    path.write_text(old, "utf-8")
+    _wait_until(lambda: _sources(notebook) == ["x = 1"])
+
+
+def test_a_program_that_edits_what_was_just_typed(notebook, path):
+    notebook.set_source("one", "result = compute(data, 1)").result(10)
+    _wait_until(lambda: "compute" in _source_saved(path))
+    time.sleep(0.5)
+    _change_outside(path, "compute(data, 1)", "compute(data, 2)")
+    _wait_until(lambda: _sources(notebook) == ["result = compute(data, 2)"])
+
+
 def test_a_change_made_outside_right_after_opening_shows(notebook, path):
     notebook.cells().result(10)
     _change_outside(path, "x = 1", "x = 2")
@@ -417,26 +455,45 @@ def test_a_notebook_without_cell_ids_is_updated_in_place(jupyter, path):
     assert "id" not in json.loads(path.read_text("utf-8"))["cells"][0]
 
 
-def test_a_text_file_changed_on_both_sides_keeps_both_versions(jupyter, path):
-    text = path.with_name("t.txt")
-    text.write_text("one")
-
+def _open_text(jupyter, name):
+    """The shared document of a text file, and what runs a function on the server's loop."""
     async def document():
-        file_id = await jupyter._launcher.rooms._file_id.index("t.txt")
+        file_id = await jupyter._launcher.rooms._file_id.index(name)
         return (await jupyter._launcher.rooms.get(f"text:file:{file_id}")).jupyter_ydoc
 
-    async def type_in(shared):
-        shared.source = "typed"
+    async def type_in(shared, text):
+        shared.source = text
 
     def call(coro):
         return asyncio.run_coroutine_threadsafe(coro, jupyter._launcher.loop).result(10)
 
     jupyter.open_notebook("n.ipynb").cells().result(10)  # starts the server
     shared = call(document())
+    return lambda text: call(type_in(shared, text))
+
+
+def test_a_text_file_changed_on_both_sides_keeps_both_versions(jupyter, path):
+    text = path.with_name("t.txt")
+    text.write_text("one")
+    type_in = _open_text(jupyter, "t.txt")
     text.write_text("outside é", "utf-8")
-    call(type_in(shared))
+    type_in("typed")
     _wait_until(lambda: text.read_text("utf-8") == "typed")
     assert path.with_name("t-from-file.txt").read_text("utf-8") == "outside é"
+
+
+@pytest.mark.parametrize("written", ["one", "one PROGRAM"])
+def test_a_text_file_written_back_from_an_older_version_keeps_both(jupyter, path, written):
+    text, other = path.with_name("t.txt"), path.with_name("t-from-file.txt")
+    text.write_text("one")
+    type_in = _open_text(jupyter, "t.txt")
+    type_in("one USER")
+    _wait_until(lambda: text.read_text("utf-8") == "one USER")
+    time.sleep(0.5)
+    text.write_text(written)
+    _wait_until(other.exists)
+    _wait_until(lambda: text.read_text("utf-8") == "one USER")
+    assert other.read_text("utf-8") == written
 
 
 def _request(jupyter, method, path):
