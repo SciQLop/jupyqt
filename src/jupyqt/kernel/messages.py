@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 DELIM = b"<IDS|MSG>"
@@ -77,6 +78,7 @@ def create_message(
             "username": "jupyqt",
             "session": uuid.uuid4().hex,
             "version": PROTOCOL_VERSION,
+            "date": datetime.now(tz=UTC).isoformat(),
         },
         "parent_header": parent["header"] if parent else {},
         "metadata": metadata or {},
