@@ -1,17 +1,53 @@
-"""InteractiveShell creation and output capture for jupyqt."""
+"""InteractiveShell creation for jupyqt."""
 
 from __future__ import annotations
 
-import base64
-import io
-import sys
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from IPython.core.displayhook import DisplayHook
+from IPython.core.displaypub import DisplayPublisher
 from IPython.core.interactiveshell import InteractiveShell
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
-    from typing import Self
+from jupyqt.kernel.output import current_output
+
+
+class _DisplayPublisher(DisplayPublisher):
+    """Sends ``display()`` to the running cell's output."""
+
+    def publish(
+        self,
+        data: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+        source: Any = None,  # noqa: ARG002 -- deprecated in IPython, still passed by some callers
+        *,
+        transient: dict[str, Any] | None = None,
+        update: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        output = current_output()
+        if output is None:
+            super().publish(data, metadata, transient=transient, update=update, **kwargs)
+        else:
+            output.display(data, metadata or {}, transient or {}, update=update)
+
+    def clear_output(self, wait: bool = False) -> None:  # noqa: FBT001, FBT002 -- IPython's signature
+        output = current_output()
+        if output is None:
+            super().clear_output(wait)
+        else:
+            output.send("clear_output", {"wait": wait})
+
+
+class _DisplayHook(DisplayHook):
+    """Sends the value of a cell's last expression to its output, instead of printing it."""
+
+    def write_output_prompt(self) -> None:
+        pass
+
+    def write_format_data(self, format_dict: dict[str, Any], md_dict: dict[str, Any] | None = None) -> None:
+        output = current_output()
+        if output is not None:
+            output.result(format_dict, md_dict or {})
 
 
 class _JupyQTShell(InteractiveShell):
@@ -20,11 +56,28 @@ class _JupyQTShell(InteractiveShell):
     def enable_gui(self, gui: str | None = None) -> None:
         pass
 
+    def _showtraceback(self, etype: Any, evalue: Any, stb: Any) -> None:
+        """Keep a cell's traceback for its error message, instead of printing it."""
+        output = current_output()
+        if output is None:
+            super()._showtraceback(etype, evalue, stb)
+        else:
+            output.traceback = stb.splitlines() if isinstance(stb, str) else list(stb)
+
+    def show_usage_error(self, exc: Any) -> None:
+        """Keep the short message IPython shows for a wrong magic, as for other errors."""
+        self._showtraceback(type(exc), exc, [f"UsageError: {exc}"])
+
 
 def create_shell() -> _JupyQTShell:
     """Create and return a fresh IPython InteractiveShell instance."""
     _JupyQTShell.clear_instance()
-    shell = _JupyQTShell.instance(colors="neutral", autocall=0)
+    shell = _JupyQTShell.instance(
+        colors="neutral",
+        autocall=0,
+        display_pub_class=_DisplayPublisher,
+        displayhook_class=_DisplayHook,
+    )
     _activate_matplotlib_inline(shell)
     return shell
 
@@ -51,94 +104,3 @@ def _activate_matplotlib_inline(shell: InteractiveShell) -> None:
         shell.events.register("post_execute", _flush_if_inline)
     except (ImportError, ModuleNotFoundError):
         pass
-
-
-def encode_display_data(format_dict: dict[str, Any]) -> dict[str, Any]:
-    """Base64-encode bytes values for the Jupyter wire protocol."""
-    return {
-        mime: base64.b64encode(value).decode("ascii") if isinstance(value, bytes) else value
-        for mime, value in format_dict.items()
-    }
-
-
-class DisplayCapture:
-    """Context manager intercepting shell.display_pub.publish calls."""
-
-    def __init__(self, shell: InteractiveShell) -> None:
-        """Attach to the given shell's display publisher."""
-        self._shell = shell
-        self._original_publish: Any = None
-        self.outputs: list[dict[str, Any]] = []
-
-    def _capture(
-        self,
-        data: dict[str, Any],
-        metadata: dict[str, Any] | None = None,
-        source: str | None = None,  # noqa: ARG002
-        *,
-        transient: dict[str, Any] | None = None,
-        update: bool = False,  # noqa: ARG002
-    ) -> None:
-        self.outputs.append({
-            "data": encode_display_data(data),
-            "metadata": metadata or {},
-            "transient": transient or {},
-        })
-
-    def __enter__(self) -> Self:
-        self._original_publish = self._shell.display_pub.publish
-        self._shell.display_pub.publish = self._capture  # ty: ignore[invalid-assignment]
-        return self
-
-    def __exit__(self, *exc: object) -> bool:
-        self._shell.display_pub.publish = self._original_publish
-        return False
-
-
-class OutputCapture:
-    """Context manager that captures stdout/stderr and routes to callbacks."""
-
-    def __init__(
-        self,
-        on_stdout: Callable[[str], None] | None = None,
-        on_stderr: Callable[[str], None] | None = None,
-    ) -> None:
-        """Configure callbacks for captured stdout and stderr output."""
-        self._on_stdout = on_stdout
-        self._on_stderr = on_stderr
-        self._orig_stdout: io.TextIOBase | None = None
-        self._orig_stderr: io.TextIOBase | None = None
-
-    def __enter__(self) -> Self:
-        self._orig_stdout = sys.stdout  # ty: ignore[invalid-assignment]
-        self._orig_stderr = sys.stderr  # ty: ignore[invalid-assignment]
-        if self._on_stdout:
-            sys.stdout = _CallbackWriter(self._on_stdout)
-        if self._on_stderr:
-            sys.stderr = _CallbackWriter(self._on_stderr)
-        return self
-
-    def __exit__(self, *exc: object) -> bool:
-        sys.stdout = self._orig_stdout
-        sys.stderr = self._orig_stderr
-        return False
-
-    def flush(self) -> None:
-        """No-op flush to satisfy the stream interface."""
-
-
-class _CallbackWriter(io.TextIOBase):
-    """A writable stream that sends each write() to a callback."""
-
-    def __init__(self, callback: Callable[[str], None]) -> None:
-        """Attach the given callback as the write target."""
-        self._callback = callback
-
-    def write(self, text: str) -> int:
-        """Forward non-empty text to the callback and return its length."""
-        if text:
-            self._callback(text)
-        return len(text)
-
-    def flush(self) -> None:
-        """No-op flush to satisfy the stream interface."""

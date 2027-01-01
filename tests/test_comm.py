@@ -5,7 +5,7 @@ from __future__ import annotations
 import anyio
 import pytest
 
-from jupyqt.kernel.comm import Comm, CommManager, get_comm_manager, set_current_parent
+from jupyqt.kernel.comm import Comm, CommManager, get_comm_manager, set_current_kernel
 from jupyqt.kernel.messages import (
     create_message,
     deserialize_message,
@@ -103,7 +103,7 @@ def test_comm_publish(protocol):
     """Comm.open() publishes a comm_open message on iopub."""
     async def main():
         parent = create_message("execute_request", content={"code": ""})
-        set_current_parent(parent)
+        set_current_kernel(protocol.publish, parent)
 
         comm = Comm(target_name="test.widget", comm_id="pub1")
         comm.open(data={"state": "initial"})
@@ -127,7 +127,7 @@ def test_comm_open_forwards_metadata_and_buffers(protocol):
     """
     async def main():
         parent = create_message("execute_request", content={"code": ""})
-        set_current_parent(parent)
+        set_current_kernel(protocol.publish, parent)
 
         comm = Comm(target_name="jupyter.widget", comm_id="pub2")
         comm.open(
@@ -148,7 +148,7 @@ def test_comm_open_forwards_metadata_and_buffers(protocol):
 def test_comm_send_forwards_metadata_and_buffers(protocol):
     async def main():
         parent = create_message("execute_request", content={"code": ""})
-        set_current_parent(parent)
+        set_current_kernel(protocol.publish, parent)
 
         comm = Comm(target_name="jupyter.widget", comm_id="pub3")
         comm.open()
@@ -201,5 +201,42 @@ def test_comm_open_from_frontend(protocol):
 
         get_comm_manager().unregister_target("test.frontend")
         get_comm_manager().unregister_comm("fe1")
+
+    anyio.run(main)
+
+
+def _run_cell(protocol, code):
+    msg = create_message("execute_request", content={"code": code, "silent": False})
+    return protocol.handle_message("shell", _make_raw(msg))
+
+
+async def _comm_data(protocol):
+    return [m["content"]["data"] for m in await _collect_iopub(protocol) if m["msg_type"].startswith("comm_")]
+
+
+def test_a_widget_message_goes_to_the_notebook_that_made_the_widget(shell):
+    first, last_opened = KernelProtocol(shell, key="0"), KernelProtocol(shell, key="0")
+
+    async def main():
+        await _run_cell(first, "from jupyqt.kernel.comm import create_comm; c = create_comm(target_name='t', data={'n': 1})")
+        # the widget changes from the other notebook, which shares the variables
+        await _run_cell(last_opened, "c.send({'n': 2})")
+        assert await _comm_data(first) == [{"n": 1}, {"n": 2}]
+        assert await _comm_data(last_opened) == []
+
+    anyio.run(main)
+
+
+def test_a_notebook_that_talks_to_a_widget_gets_its_answers(shell):
+    """A restarted kernel, or a second view, asks an existing widget for its state."""
+    first, second = KernelProtocol(shell, key="0"), KernelProtocol(shell, key="0")
+
+    async def main():
+        await _run_cell(first, "from jupyqt.kernel.comm import create_comm; c = create_comm(target_name='t')\n"
+                               "c.on_msg(lambda msg: c.send({'state': 'here'}))")
+        comm_id = shell.user_ns["c"].comm_id
+        ask = create_message("comm_msg", content={"comm_id": comm_id, "data": {"method": "request_state"}})
+        await second.handle_message("shell", _make_raw(ask))
+        assert await _comm_data(second) == [{"state": "here"}]
 
     anyio.run(main)

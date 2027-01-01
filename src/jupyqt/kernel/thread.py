@@ -155,3 +155,4 @@ class KernelThread:
         while not self._stopping:
             with contextlib.suppress(KeyboardInterrupt):
                 self._loop.run_forever()
+        self._loop.close()
