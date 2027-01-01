@@ -158,7 +158,7 @@ class KernelProtocol:
             return None
         return serialize_message(reply, self._key)
 
-    def _raw_input(self, prompt: str = "", parent: dict[str, Any] | None = None) -> str:
+    def _raw_input(self, prompt: str = "", parent: dict[str, Any] | None = None, *, password: bool = False) -> str:
         """Send input_request on stdin and block until reply arrives.
 
         Called from the kernel thread (via patched builtins.input) so it must
@@ -168,7 +168,7 @@ class KernelProtocol:
         msg = create_message(
             "input_request",
             parent=parent,
-            content={"prompt": prompt, "password": False},
+            content={"prompt": prompt, "password": password},
         )
         self._stdin_reply_event.clear()
         self._send(self._stdin_send, msg)
@@ -246,8 +246,8 @@ class KernelProtocol:
         def publish(msg_type: str, content: dict[str, Any]) -> None:
             self.publish(msg_type, content, msg)
 
-        def read_line(prompt: str) -> str:
-            return self._raw_input(prompt, parent=msg)
+        def read_line(prompt: str, *, password: bool = False) -> str:
+            return self._raw_input(prompt, parent=msg, password=password)
 
         cell = run_cell(
             self._shell,

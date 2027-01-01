@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 from IPython.core.displayhook import DisplayHook
@@ -64,6 +65,10 @@ class _JupyQTShell(InteractiveShell):
             super()._showtraceback(etype, evalue, stb)
         else:
             output.traceback = stb.splitlines() if isinstance(stb, str) else list(stb)
+
+    def ask_exit(self) -> None:
+        """Answer ``exit`` and ``quit``: the kernel lives as long as the application."""
+        sys.stdout.write("The kernel belongs to the application and keeps running: close the notebook instead.\n")
 
     def show_usage_error(self, exc: Any) -> None:
         """Keep the short message IPython shows for a wrong magic, as for other errors."""
