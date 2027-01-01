@@ -90,3 +90,17 @@ def test_theme_is_the_one_lab_starts_with(jupyter, tmp_path):
     assert saved_theme() == "JupyterLab Dark"
     jupyter.set_theme("JupyterLab Light")
     assert saved_theme() == "JupyterLab Light"
+
+
+def test_a_theme_that_cannot_be_saved_does_not_stop_lab(jupyter, tmp_path, monkeypatch, caplog):
+    import urllib.error
+
+    def refuse(*_args, **_options):
+        raise urllib.error.URLError("refused")
+
+    monkeypatch.setattr("jupyqt.server.launcher.urllib.request.urlopen", refuse)
+    jupyter._cwd = str(tmp_path)
+    jupyter.set_theme("JupyterLab Dark")
+    launcher = jupyter._ensure_server()
+    assert jupyter._ensure_server() is launcher
+    assert "theme" in caplog.text

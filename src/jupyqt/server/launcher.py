@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import secrets
 import socket
@@ -28,6 +29,8 @@ def _find_free_port() -> int:
         s.bind(("", 0))
         return s.getsockname()[1]
 
+
+log = logging.getLogger(__name__)
 
 # Modules replaced by jupyqt's own implementations: the in-process kernel
 # (jupyqt_kernel) supersedes kernel_subprocess, and JupyQtContentsModule
@@ -182,8 +185,10 @@ class ServerLauncher:
             method="PUT",
             headers={"Authorization": f"token {self._token}", "Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(request, timeout=5):  # noqa: S310
-            pass
+        try:
+            urllib.request.urlopen(request, timeout=5).close()  # noqa: S310
+        except OSError as error:
+            log.warning("could not save JupyterLab's theme: %s", error)
 
     def _receive_rooms(self, rooms: Rooms) -> None:
         self.rooms = rooms
