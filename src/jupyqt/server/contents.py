@@ -134,6 +134,7 @@ class _JupyQtContents(_Contents):
 
     def __init__(self, app: App, auth: Auth) -> None:
         """Register the routes upstream lacks next to the base router."""
+        self._kept_as_opened: set[str] = set()
         # Before upstream's: its POST /api/contents{path} would take this one's requests.
         Router(app).include_router(self._restore_checkpoint_router(auth))
         super().__init__(app, auth)
@@ -160,15 +161,15 @@ class _JupyQtContents(_Contents):
         @router.post("/api/contents/{path:path}/checkpoints/{checkpoint_id}", status_code=204)
         async def restore_checkpoint(
             path: str,
-            checkpoint_id: str,  # noqa: ARG001 -- there is only one per file
+            checkpoint_id: str,
             user: User = Depends(write_user),  # noqa: ARG001, B008, FAST002
         ) -> Response:
-            return await self._restore_checkpoint(path)
+            return await self._restore_checkpoint(path, checkpoint_id)
 
         return router
 
-    async def _restore_checkpoint(self, path: str) -> Response:
-        checkpoint = _checkpoint_path(path)
+    async def _restore_checkpoint(self, path: str, checkpoint_id: str) -> Response:
+        checkpoint = _checkpoint_path(path, checkpoint_id)
         if not await checkpoint.is_file():
             raise HTTPException(status_code=404, detail=f"No checkpoint for {path}")
         async with self.file_lock(path):
@@ -180,12 +181,26 @@ class _JupyQtContents(_Contents):
         checkpoint = _checkpoint_path(path)
         await checkpoint.parent.mkdir(exist_ok=True)
         await to_thread.run_sync(shutil.copyfile, path, checkpoint)
-        return await _checkpoint_model(checkpoint)
+        return await _checkpoint_model(path, _SAVED)
 
     async def get_checkpoint(self, path: str, user: User) -> list[Checkpoint]:  # noqa: ARG002
-        """List the file's only checkpoint, if it has one."""
-        checkpoint = _checkpoint_path(path)
-        return [await _checkpoint_model(checkpoint)] if await checkpoint.is_file() else []
+        """List the one the user made by saving, and the file as it was when opened in collaborative mode.
+
+        Lab lets the user choose when there are two, and proposes the last one first.
+        """
+        ids = [_OPENED, _SAVED] if path in self._kept_as_opened else [_SAVED]
+        return [await _checkpoint_model(path, kind) for kind in ids if await _checkpoint_path(path, kind).is_file()]
+
+    async def keep_as_opened(self, path: str) -> None:
+        """Keep a copy of a file about to be saved on its own after each change."""
+        copy = _checkpoint_path(path, _OPENED)
+        try:
+            await copy.parent.mkdir(exist_ok=True)
+            await to_thread.run_sync(shutil.copyfile, path, copy)
+        except OSError as error:  # e.g. a read-only folder
+            logger.warning("No way back to the file as opened", path=path, error=str(error))
+        else:
+            self._kept_as_opened.add(path)
 
     async def rename_content(self, path: str, request: Request, user: User) -> Content:  # noqa: ARG002
         """Rename or move, unless another file has that name already."""
@@ -195,16 +210,21 @@ class _JupyQtContents(_Contents):
         if await target.exists() and not await target.samefile(source):
             raise HTTPException(status_code=409, detail=f"{new_path} already exists")
         await source.rename(target)
-        checkpoint = _checkpoint_path(path)
-        if await checkpoint.is_file():
-            await _checkpoint_path(new_path).parent.mkdir(exist_ok=True)
-            await checkpoint.replace(_checkpoint_path(new_path))
+        for kind in (_SAVED, _OPENED):
+            checkpoint = _checkpoint_path(path, kind)
+            if await checkpoint.is_file():
+                await _checkpoint_path(new_path, kind).parent.mkdir(exist_ok=True)
+                await checkpoint.replace(_checkpoint_path(new_path, kind))
+        if path in self._kept_as_opened:
+            self._kept_as_opened.remove(path)
+            self._kept_as_opened.add(new_path)
         return await self.read_content(new_path, get_content=False)
 
     async def delete_content(self, path: str, user: User) -> Response:
-        """Delete the file and its checkpoint, which another file of that name must not get."""
+        """Delete the file and its checkpoints, which another file of that name must not get."""
         response = await super().delete_content(path, user)
-        await _checkpoint_path(path).unlink(missing_ok=True)
+        for kind in (_SAVED, _OPENED):
+            await _checkpoint_path(path, kind).unlink(missing_ok=True)
         return response
 
     async def _serve_file(self, path: str) -> FileResponse:
@@ -291,6 +311,19 @@ class _JupyQtContents(_Contents):
             await to_thread.run_sync(shutil.copyfile, str(src_path), str(target))
         return await self.read_content(target, get_content=False)
 
+    async def write_document(self, path: str, type: str, format: str, content: Any) -> Any:  # noqa: A002 -- the model's names
+        """Save a document open in collaborative mode. Gives what was written, which the save hooks can change."""
+        saved = SaveContent(path=path, type=type, format=format, content=content)
+        await self.write_content(saved)
+        return saved.content
+
+    async def keep_copy(self, path: str, text: str) -> str:
+        """Save another version of a text file next to it. Gives its path."""
+        file = Path(path)
+        copy = await get_available_path(file.with_name(f"{file.stem}-from-file{file.suffix}"))
+        await copy.write_text(text, encoding="utf-8")
+        return str(copy)
+
     async def write_content(self, content: SaveContent | dict) -> None:
         """Write content to disk, decoding base64 payloads and assembling chunked uploads.
 
@@ -321,7 +354,7 @@ class _JupyQtContents(_Contents):
                         del dict_content["metadata"]["orig_nbformat"]
                     if content.type == "notebook":
                         absolute = str(await Path(content.path).absolute())
-                        dict_content = NOTEBOOK_HOOKS.on_save(absolute, dict_content)
+                        dict_content = content.content = NOTEBOOK_HOOKS.on_save(absolute, dict_content)
                     try:
                         str_content = json.dumps(dict_content, indent=2)
                     except TypeError as exc:
@@ -329,10 +362,10 @@ class _JupyQtContents(_Contents):
                             "Error saving file", path=content.path, exc_info=exc,
                         )
                     else:
-                        await Path(content.path).write_text(str_content)
+                        await Path(content.path).write_text(str_content, encoding="utf-8")
                     return
                 content.content = cast("str", content.content)
-                await Path(content.path).write_text(content.content)
+                await Path(content.path).write_text(content.content, encoding="utf-8")
 
 
 def _naming_jupyqt_kernel(model: Content) -> Content:
@@ -342,15 +375,19 @@ def _naming_jupyqt_kernel(model: Content) -> Content:
     return model.model_copy(update={"content": json.dumps(notebook) if isinstance(content, str) else notebook})
 
 
-def _checkpoint_path(path: str) -> Path:
+# The ids of a file's checkpoints, also in the names of their files. The first is jupyter_server's.
+_SAVED, _OPENED = "checkpoint", "opened"
+
+
+def _checkpoint_path(path: str, kind: str = _SAVED) -> Path:
     """Where the file's checkpoint is: next to it, as jupyter_server does."""
     file = Path(path)
-    return file.parent / ".ipynb_checkpoints" / f"{file.stem}-checkpoint{file.suffix}"
+    return file.parent / ".ipynb_checkpoints" / f"{file.stem}-{_OPENED if kind == _OPENED else _SAVED}{file.suffix}"
 
 
-async def _checkpoint_model(checkpoint: Path) -> Checkpoint:
-    modified = datetime.fromtimestamp((await checkpoint.stat()).st_mtime, tz=UTC)
-    return Checkpoint(id="checkpoint", last_modified=modified.isoformat().replace("+00:00", "Z"))
+async def _checkpoint_model(path: str, kind: str) -> Checkpoint:
+    modified = datetime.fromtimestamp((await _checkpoint_path(path, kind).stat()).st_mtime, tz=UTC)
+    return Checkpoint(id=kind, last_modified=modified.isoformat().replace("+00:00", "Z"))
 
 
 async def _old_encoding_text(path: str) -> str | None:

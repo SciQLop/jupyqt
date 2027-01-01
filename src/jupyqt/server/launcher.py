@@ -46,7 +46,9 @@ _EXCLUDED_MODULES = frozenset({
 _COLLABORATION_MODULES = frozenset({"file_id", "yjs", "yrooms", "ystore_sqlite"})
 
 
-def _collaboration_config(data_dir: str, on_ready: Callable[[Rooms], None]) -> dict[str, dict[str, Any]]:
+def _collaboration_config(
+    data_dir: str, on_ready: Callable[[Rooms], None], notify: Callable[[str], None],
+) -> dict[str, dict[str, Any]]:
     """The modules' settings for the collaborative mode.
 
     The edit history is not worth keeping once the server stops: it is stored
@@ -55,7 +57,7 @@ def _collaboration_config(data_dir: str, on_ready: Callable[[Rooms], None]) -> d
     return {
         "frontend": {"config": {"collaborative": True}},
         "file_id": {"type": "jupyqt.server.file_id:JupyQtFileIdModule"},
-        "yrooms": {"type": "jupyqt.server.rooms:JupyQtRoomsModule"},
+        "yrooms": {"type": "jupyqt.server.rooms:JupyQtRoomsModule", "config": {"notify": notify}},
         "ystore_sqlite": {"config": {"db_path": str(Path(data_dir) / "ystore.db")}},
         "jupyqt_collaboration": {
             "type": "jupyqt.server.collaboration:JupyQtCollaborationModule",
@@ -128,9 +130,14 @@ class ServerLauncher:
         cwd: str | None = None,
         *,
         collaborative: bool = False,
+        notify: Callable[[str], None] = log.warning,
     ) -> None:
-        """Configure the server launcher with shell, optional kernel thread, port, and token."""
+        """Configure the server launcher with shell, optional kernel thread, port, and token.
+
+        *notify* gets messages for the user, on the server's thread.
+        """
         self._collaborative = collaborative
+        self._notify = notify
         self.rooms: Rooms | None = None
         self._shell = shell
         self._kernel_thread = kernel_thread
@@ -227,7 +234,9 @@ class ServerLauncher:
 
             import fps  # noqa: PLC0415
 
-            collaboration = _collaboration_config(data_dir.name, self._receive_rooms) if self._collaborative else None
+            collaboration = (
+                _collaboration_config(data_dir.name, self._receive_rooms, self._notify) if self._collaborative else None
+            )
             config = _build_config(self._port, collaboration)
             self._root_module = fps.get_root_module(config)
             # Increase timeouts — jupyverse has many modules to prepare

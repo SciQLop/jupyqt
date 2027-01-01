@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import logging
+import threading
 from typing import TYPE_CHECKING, Any
 
 from jupyqt.cells import CellRunner
@@ -19,6 +22,9 @@ if TYPE_CHECKING:
     from jupyqt.live_notebook import Collaborator, LiveNotebook
     from jupyqt.server.contents import NotebookHooks
     from jupyqt.server.launcher import ServerLauncher
+
+
+log = logging.getLogger(__name__)
 
 
 class EmbeddedJupyter:
@@ -125,6 +131,7 @@ class EmbeddedJupyter:
         from jupyqt.server.launcher import ServerLauncher  # noqa: PLC0415
         launcher = ServerLauncher(
             self._shell, self._kernel_thread, port=self._port, cwd=self._cwd, collaborative=self._collaborative,
+            notify=self._notify_in_lab,
         )
         launcher.start()
         if self._theme is not None:
@@ -181,6 +188,13 @@ class EmbeddedJupyter:
             self._widget.run_javascript(script, answer)
         elif answer is not None:
             answer(None)
+
+    def _notify_in_lab(self, message: str) -> None:
+        """Show a message that stays until the user closes it. From any thread, without waiting for the main one."""
+        log.warning(message)
+        options = json.dumps({"message": message, "type": "warning", "options": {"autoClose": False}})
+        script = f"window.jupyterapp?.commands.execute('apputils:notify', {options}); true"
+        threading.Thread(target=self._invoker, args=(self.run_in_lab, script), daemon=True).start()
 
     def set_theme(self, theme: str) -> None:
         """Use a Lab theme, e.g. ``"JupyterLab Dark"``, now and at each start of the server."""

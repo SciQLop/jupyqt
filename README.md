@@ -131,6 +131,14 @@ result = notebook.run_cell(new).result()
 - With `expected`, nothing happens if the cell is no longer what you read: you get a `CellChangedError`.
 - jupyqt asks for no confirmation before an edit or a run. If an agent is behind it, ask the user yourself.
 
+Open notebooks are saved on their own, about a second after the last change.
+Another program can change the file meanwhile, and both changes are kept:
+
+- Changes to different cells are merged. So are cells added, moved or deleted on one side.
+- If both sides edited the same cell, yours stays and the file's version goes in a new cell below it, tagged `from-file`. Lab shows a message.
+- For a text file changed on both sides, the other version is saved next to it, as `name-from-file.txt`.
+- **File > Revert Notebook to Checkpoint** offers your last save, and the notebook as it was when you opened it.
+
 ## Notebook save and open hooks
 
 Run your own code when a notebook is saved or opened, for example to stamp

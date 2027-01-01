@@ -45,7 +45,7 @@ class Watcher:
         self._changed.set()
 
 
-def _mark(path: str) -> tuple[int, int] | None:
+def mark(path: str) -> tuple[int, int] | None:
     """What a file keeps when it is renamed, None without a file. A new file can get a deleted one's inode."""
     try:
         status = Path(path).stat()
@@ -87,15 +87,15 @@ class OpenedFiles(FileId):
 
     async def get_id(self, file_path: str) -> str | None:
         """The id of a file that was opened and still exists."""
-        return self._find(file_path) if _mark(file_path) else None
+        return self._find(file_path) if mark(file_path) else None
 
     async def index(self, path: str) -> str | None:
         """Give the file an id if it has none, and remember its current state to recognise it once renamed."""
-        mark = _mark(path)
-        if mark is None:
+        now = mark(path)
+        if now is None:
             return None
         file_id = self._find(path) or uuid4().hex
-        self._files.setdefault(file_id, _File(path, mark)).mark = mark
+        self._files.setdefault(file_id, _File(path, now)).mark = now
         return file_id
 
     def watch(self, path: str) -> Watcher:
@@ -113,16 +113,16 @@ class OpenedFiles(FileId):
     def follow(self, changed: set[str]) -> None:
         """Update the opened files after changes at these paths."""
         for file in self._files.values():
-            mark = _mark(file.path)
-            if mark is None:
-                new_path = next((place for place in _places(file.path, changed) if _mark(place) == file.mark), None)
+            now = mark(file.path)
+            if now is None:
+                new_path = next((place for place in _places(file.path, changed) if mark(place) == file.mark), None)
                 if new_path is None:
                     continue
                 file.path = new_path
-            elif mark == file.mark:
+            elif now == file.mark:
                 continue
             else:
-                file.mark = mark
+                file.mark = now
             for watcher in file.watchers:
                 watcher.notify()
 

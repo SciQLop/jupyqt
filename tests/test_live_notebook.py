@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import time
+import urllib.request
 
 import anyio
 import pytest
@@ -70,7 +72,7 @@ def test_edits_are_shared_and_saved(jupyter, notebook, path):
     other.delete_cell("one").result(5)
     assert _sources(notebook) == [expected[0], expected[2]]
     _wait_until(lambda: [c["source"] for c in _saved(path)["cells"]] == [expected[0], expected[2]])
-    assert [file.name for file in path.parent.iterdir()] == ["n.ipynb"]
+    assert {file.name for file in path.parent.iterdir()} == {"n.ipynb", ".ipynb_checkpoints"}
 
 
 def test_a_cell_the_user_changed_is_left_alone(notebook):
@@ -164,7 +166,7 @@ def test_an_edit_survives_the_users_undo(new):
     """The user typed `` + 41``, the agent edited, the user undoes their typing."""
     from pycrdt import Doc, Text, UndoManager
 
-    from jupyqt.live_notebook import _edit_text
+    from jupyqt.live_notebook import edit_text
 
     document = Doc()
     document["source"] = text = Text("x = 1")
@@ -173,7 +175,7 @@ def test_an_edit_survives_the_users_undo(new):
     with document.transaction(origin="user"):
         text.insert(5, " + 41")
     with document.transaction(origin="agent"):
-        _edit_text(text, new)
+        edit_text(text, new)
     assert str(text) == new
     undo.undo()
     assert str(text) == new.replace(" + 41", "")
@@ -276,15 +278,187 @@ def test_what_is_typed_during_a_save_stays(notebook, path, slow_disk):
     _stays(notebook, path, "x = 3")
 
 
-@pytest.mark.parametrize("moment", [0.1, 0.4, 0.7])
-def test_what_is_typed_while_the_file_changes_stays(notebook, path, slow_disk, moment):
+@pytest.mark.parametrize("moment", [0, 0.2])
+def test_a_cell_typed_in_while_the_file_changes_keeps_both_versions(notebook, path, slow_disk, moment):
     notebook.set_source("one", "x = 2").result(10)
     _wait_until(lambda: _source_saved(path) == "x = 2")
     time.sleep(2.5)
     _change_outside(path, "x = 2", "x = 3")
     time.sleep(moment)
     notebook.set_source("one", "x = 4").result(10)
-    _stays(notebook, path, "x = 4")
+    _wait_until(lambda: _sources(notebook) == ["x = 4", "x = 3"], timeout=10)
+    _wait_until(lambda: [cell["source"] for cell in _saved(path)["cells"]] == ["x = 4", "x = 3"])
+
+
+def _add_outside(path, *cells):
+    notebook = json.loads(path.read_text("utf-8"))
+    path.write_text(json.dumps({**notebook, "cells": [*notebook["cells"], *cells]}), "utf-8")
+
+
+@pytest.mark.parametrize("moment", [0, 0.5, 1.5])
+def test_changes_to_different_cells_are_both_kept(notebook, path, moment):
+    """From the first second after opening."""
+    notebook.cells().result(10)
+    time.sleep(moment)
+    _add_outside(path, _code("two", "y = 1"))
+    notebook.set_source("one", "x = 2").result(10)
+    both = ["x = 2", "y = 1"]
+    _wait_until(lambda: [cell["source"] for cell in _saved(path)["cells"]] == both)
+    _wait_until(lambda: _sources(notebook) == both)
+
+
+def test_a_change_made_outside_right_after_opening_shows(notebook, path):
+    notebook.cells().result(10)
+    _change_outside(path, "x = 1", "x = 2")
+    _wait_until(lambda: _sources(notebook) == ["x = 2"])
+    time.sleep(1.5)
+    assert _source_saved(path) == "x = 2"
+
+
+def test_what_was_just_typed_is_saved_when_the_server_stops(jupyter, notebook, path):
+    notebook.cells().result(10)
+    time.sleep(1.5)
+    notebook.set_source("one", "x = 2").result(10)
+    jupyter.shutdown()
+    assert _source_saved(path) == "x = 2"
+
+
+def test_the_user_hears_about_a_conflict(shell, monkeypatch, path):
+    monkeypatch.setattr("jupyqt.api.create_shell", lambda: shell)
+    heard = []
+    monkeypatch.setattr(EmbeddedJupyter, "_notify_in_lab", lambda _self, message: heard.append(message))
+    jupyter = EmbeddedJupyter(collaborative=True)
+    jupyter.start(cwd=str(path.parent))
+    try:
+        notebook = jupyter.open_notebook("n.ipynb")
+        notebook.cells().result(10)
+        _change_outside(path, "x = 1", "x = 2")
+        notebook.set_source("one", "x = 3").result(10)
+        _wait_until(lambda: _sources(notebook) == ["x = 3", "x = 2"])
+        _wait_until(lambda: heard)
+        assert "n.ipynb" in heard[0]
+        assert "below cell 1" in heard[0]
+    finally:
+        jupyter.shutdown()
+
+
+def _in_room(jupyter, use):
+    """What *use* gives for the notebook's room, on the server's loop."""
+    async def call():
+        return await use(await jupyter._launcher.rooms.notebook("n.ipynb"))
+
+    return asyncio.run_coroutine_threadsafe(call(), jupyter._launcher.loop).result(10)
+
+
+def _save_from_lab(jupyter):
+    """What Lab's collaboration extension sends for Save, and the answer it gets."""
+    from types import SimpleNamespace
+
+    from pycrdt import read_message, write_message, write_var_uint
+
+    answers = []
+
+    async def send(message):
+        answers.append(message)
+
+    request = bytes([2]) + write_message(b"save") + write_var_uint(300)
+    _in_room(jupyter, lambda room: room.handle_message(request, SimpleNamespace(send=send)))
+    (answer,) = answers
+    assert answer[0] == 2
+    return json.loads(read_message(answer[1:]))
+
+
+def test_saving_from_lab_saves_at_once(jupyter, notebook, path):
+    notebook.set_source("one", "x = 2").result(10)
+    assert _save_from_lab(jupyter) == {"type": "save", "responseTo": 300, "status": "success"}
+    assert _source_saved(path) == "x = 2"
+
+
+def test_lab_hears_that_a_save_failed(jupyter, notebook, path, monkeypatch):
+    from jupyqt.server.contents import _JupyQtContents
+
+    async def full_disk(*_args, **_options):
+        raise OSError("no space left")
+
+    notebook.set_source("one", "x = 2").result(10)
+    with monkeypatch.context() as patched:
+        patched.setattr(_JupyQtContents, "write_document", full_disk)
+        assert _save_from_lab(jupyter)["status"] == "failed"
+    assert _save_from_lab(jupyter)["status"] == "success"
+    assert _source_saved(path) == "x = 2"
+
+
+def test_lab_is_told_about_each_save(jupyter, notebook, path):
+    """Or its Save would ask whether to overwrite a file changed on disk."""
+    async def state(room):
+        return room.jupyter_ydoc.hash
+
+    notebook.cells().result(10)
+    _wait_until(lambda: _in_room(jupyter, state))
+    before = _in_room(jupyter, state)
+    notebook.set_source("one", "x = 2").result(10)
+    _wait_until(lambda: _in_room(jupyter, state) != before)
+    assert _source_saved(path) == "x = 2"
+
+
+def test_a_notebook_without_cell_ids_is_updated_in_place(jupyter, path):
+    cells = [{key: value for key, value in _code("", f"x{i} = 1").items() if key != "id"} for i in range(3)]
+    path.write_text(json.dumps({"cells": cells, "metadata": {}, "nbformat": 4, "nbformat_minor": 4}))
+
+    async def ids(room):
+        return [cell["id"] for cell in room.jupyter_ydoc.ycells]
+
+    notebook = jupyter.open_notebook("n.ipynb")
+    before = _in_room(jupyter, ids)
+    time.sleep(1.5)
+    _change_outside(path, "x1 = 1", "x1 = 2")
+    _wait_until(lambda: _sources(notebook) == ["x0 = 1", "x1 = 2", "x2 = 1"])
+    assert _in_room(jupyter, ids) == before
+    assert "id" not in json.loads(path.read_text("utf-8"))["cells"][0]
+
+
+def test_a_text_file_changed_on_both_sides_keeps_both_versions(jupyter, path):
+    text = path.with_name("t.txt")
+    text.write_text("one")
+
+    async def document():
+        file_id = await jupyter._launcher.rooms._file_id.index("t.txt")
+        return (await jupyter._launcher.rooms.get(f"text:file:{file_id}")).jupyter_ydoc
+
+    async def type_in(shared):
+        shared.source = "typed"
+
+    def call(coro):
+        return asyncio.run_coroutine_threadsafe(coro, jupyter._launcher.loop).result(10)
+
+    jupyter.open_notebook("n.ipynb").cells().result(10)  # starts the server
+    shared = call(document())
+    text.write_text("outside é", "utf-8")
+    call(type_in(shared))
+    _wait_until(lambda: text.read_text("utf-8") == "typed")
+    assert path.with_name("t-from-file.txt").read_text("utf-8") == "outside é"
+
+
+def _request(jupyter, method, path):
+    launcher = jupyter._launcher
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{launcher.port}/api/contents/{path}", method=method, headers={"Authorization": f"token {launcher.token}"},
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.loads(response.read() or "null")
+
+
+def test_going_back_to_the_notebook_as_it_was_opened(jupyter, notebook, path):
+    _sources(notebook)
+    notebook.set_source("one", "x = 2").result(10)
+    _wait_until(lambda: _source_saved(path) == "x = 2")
+    _request(jupyter, "POST", "n.ipynb/checkpoints")
+    assert [checkpoint["id"] for checkpoint in _request(jupyter, "GET", "n.ipynb/checkpoints")] == ["opened", "checkpoint"]
+    time.sleep(0.3)
+    _request(jupyter, "POST", "n.ipynb/checkpoints/opened")
+    _wait_until(lambda: _sources(notebook) == ["x = 1"])
+    _request(jupyter, "POST", "n.ipynb/checkpoints/checkpoint")
+    _wait_until(lambda: _sources(notebook) == ["x = 2"])
 
 
 def test_a_save_hook_that_changes_the_notebook_runs_once_per_save(jupyter, notebook, path):
@@ -307,7 +481,7 @@ def test_a_save_hook_that_changes_the_notebook_runs_once_per_save(jupyter, noteb
 
 @pytest.mark.parametrize("new_name", ["renamed.ipynb", "../moved/n.ipynb"])
 def test_a_renamed_notebook_is_followed(jupyter, path, new_name):
-    from jupyqt.server.file_id import _mark
+    from jupyqt.server.file_id import mark
 
     folder = path.parent / "folder"
     folder.mkdir()
@@ -316,7 +490,7 @@ def test_a_renamed_notebook_is_followed(jupyter, path, new_name):
     notebook.set_source("one", "x = 2").result(10)
     _wait_until(lambda: _saved(path)["cells"][0]["source"] == "x = 2")
     files = jupyter._launcher.rooms._file_id
-    _wait_until(lambda: [file.mark for file in files._files.values()] == [_mark(str(path))])  # the save is complete
+    _wait_until(lambda: [file.mark for file in files._files.values()] == [mark(str(path))])  # the save is complete
     renamed = (folder / new_name).resolve()
     if new_name.startswith(".."):
         folder.rename(renamed.parent)

@@ -84,7 +84,7 @@ class _Seat(AsyncChannel):
         self._say.close()
 
 
-def _edit_text(text: Text, new: str) -> None:
+def edit_text(text: Text, new: str) -> None:
     """Change only the words that differ, so the other side's typing and undo survive.
 
     Not ``YNotebook.set_cell(source=...)``: it replaces the whole text when the two differ a lot.
@@ -239,7 +239,7 @@ class LiveNotebook:
         document = await self._document()
         cell = document.ycells[_index_of(document, cell_id, expected)]
         with document.ydoc.transaction():
-            _edit_text(cell["source"], source)
+            edit_text(cell["source"], source)
 
     async def _delete_cell(self, cell_id: str, expected: str | None) -> None:
         document = await self._document()
