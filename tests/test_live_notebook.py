@@ -236,12 +236,60 @@ def test_a_change_made_outside_shows(notebook, path):
     _wait_until(changed_outside)
 
 
-def test_a_renamed_notebook_is_saved_under_its_new_name(notebook, path):
+@pytest.mark.parametrize("new_name", ["renamed.ipynb", "../moved/n.ipynb"])
+def test_a_renamed_notebook_is_followed(jupyter, path, new_name):
+    folder = path.parent / "folder"
+    folder.mkdir()
+    path = path.rename(folder / path.name)
+    notebook = jupyter.open_notebook("folder/n.ipynb")
     notebook.set_source("one", "x = 2").result(10)
     _wait_until(lambda: _saved(path)["cells"][0]["source"] == "x = 2")
-    time.sleep(1)  # the server learns the saved file's date, by which it recognises it
-    renamed = path.rename(path.with_name("renamed.ipynb"))
-    time.sleep(2)  # it watches the files, and reports changes in batches
+    renamed = (folder / new_name).resolve()
+    if new_name.startswith(".."):
+        folder.rename(renamed.parent)
+    else:
+        path.rename(renamed)
+    _wait_until(lambda: jupyter._launcher.rooms._file_id._find(renamed.relative_to(path.parents[1].resolve()).as_posix()))
     notebook.set_source("one", "x = 3").result(10)
     _wait_until(lambda: _saved(renamed)["cells"][0]["source"] == "x = 3")
     assert not path.exists()
+    time.sleep(1)
+    renamed.write_text(renamed.read_text("utf-8").replace("x = 3", "x = 4"), "utf-8")
+    _wait_until(lambda: _sources(notebook) == ["x = 4"])
+
+
+def test_a_deleted_notebook_can_come_back(jupyter, notebook, path, caplog):
+    content = path.read_text("utf-8")
+    assert _sources(notebook) == ["x = 1"]
+    path.unlink()
+    notebook.set_source("one", "x = 2").result(10)
+    _wait_until(lambda: "could not save" in caplog.text)
+    assert not path.exists()
+    path.write_text(content.replace("x = 1", "x = 9"), "utf-8")
+    _wait_until(lambda: _sources(notebook) == ["x = 9"])
+    assert jupyter._launcher.is_running
+
+
+def test_a_notebook_that_cannot_be_read_does_not_stop_the_server(jupyter, path):
+    path.with_name("bad.ipynb").write_text("{")
+    with pytest.raises(Exception):  # noqa: B017, PT011 -- whatever jupyverse raises
+        jupyter.open_notebook("bad.ipynb").cells().result(10)
+    assert _sources(jupyter.open_notebook("n.ipynb")) == ["x = 1"]
+
+
+def test_another_file_is_not_taken_for_a_deleted_one(tmp_path, monkeypatch):
+    import asyncio
+
+    from jupyqt.server.file_id import OpenedFiles
+
+    monkeypatch.chdir(tmp_path)
+    old, other = tmp_path / "old.ipynb", tmp_path / "other.ipynb"
+    old.write_text("{}")
+    files = OpenedFiles()
+    file_id = asyncio.run(files.index("old.ipynb")) or ""
+    old.unlink()
+    time.sleep(0.05)
+    other.write_text("{}")  # often gets the inode of the deleted one
+    files.follow({"old.ipynb", "other.ipynb"})
+    assert asyncio.run(files.get_path(file_id)) == "old.ipynb"
+    assert asyncio.run(files.get_id("old.ipynb")) is None

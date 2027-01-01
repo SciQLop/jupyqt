@@ -49,15 +49,13 @@ _COLLABORATION_MODULES = frozenset({"file_id", "yjs", "yrooms", "ystore_sqlite"}
 def _collaboration_config(data_dir: str, on_ready: Callable[[Rooms], None]) -> dict[str, dict[str, Any]]:
     """The modules' settings for the collaborative mode.
 
-    Both databases hold nothing worth keeping once the server stops: file ids are
-    new at each start, and the edit history is stored under them.
+    The edit history is not worth keeping once the server stops: it is stored
+    under file ids, new at each start.
     """
     return {
         "frontend": {"config": {"collaborative": True}},
-        "file_id": {
-            "type": "jupyqt.server.file_id:JupyQtFileIdModule",
-            "config": {"db_path": str(Path(data_dir) / "file_id.db")},
-        },
+        "file_id": {"type": "jupyqt.server.file_id:JupyQtFileIdModule"},
+        "yrooms": {"type": "jupyqt.server.rooms:JupyQtRoomsModule"},
         "ystore_sqlite": {"config": {"db_path": str(Path(data_dir) / "ystore.db")}},
         "jupyqt_collaboration": {
             "type": "jupyqt.server.collaboration:JupyQtCollaborationModule",
