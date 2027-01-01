@@ -203,6 +203,8 @@ def test_lab_loads_the_collaboration_extensions_only_when_on(shell, monkeypatch,
             page = answer.read().decode()
     finally:
         embedded.shutdown()
-    config = json.loads(re.search(r'<script id="jupyter-config-data"[^>]*>(.*?)</script>', page, re.DOTALL).group(1))
+    found = re.search(r'<script id="jupyter-config-data"[^>]*>(.*?)</script>', page, re.DOTALL)
+    assert found is not None
+    config = json.loads(found.group(1))
     assert ("@jupyter/docprovider-extension" in [e["name"] for e in config["federated_extensions"]]) is collaborative
     assert ("@jupyterlab/filebrowser-extension:defaultFileBrowser" in config["disabledExtensions"]) is collaborative
