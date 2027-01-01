@@ -169,7 +169,7 @@ def test_a_page_of_the_server_in_a_new_tab_opens_in_the_users_browser(lab_widget
 
 def test_lab_may_use_the_clipboard_and_full_screen(lab_widget):
     settings = lab_widget._web_view.settings()
-    for name in ("JavascriptCanAccessClipboard", "JavascriptCanPaste", "FullScreenSupportEnabled"):
+    for name in ("JavascriptCanAccessClipboard", "FullScreenSupportEnabled"):
         assert settings.testAttribute(getattr(QWebEngineSettings.WebAttribute, name)), name
 
 

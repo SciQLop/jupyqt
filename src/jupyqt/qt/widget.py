@@ -67,7 +67,6 @@ def enable_browser_features(settings: QWebEngineSettings) -> None:
     """Let Lab's copy buttons reach the clipboard, and plots and videos go full screen. Off by default in Qt."""
     for attribute in (
         QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard,
-        QWebEngineSettings.WebAttribute.JavascriptCanPaste,
         QWebEngineSettings.WebAttribute.FullScreenSupportEnabled,
     ):
         settings.setAttribute(attribute, True)  # noqa: FBT003 -- Qt API
