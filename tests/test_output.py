@@ -129,8 +129,9 @@ def test_cells_that_await_keep_their_own_output_and_give_stdout_back(shell, kern
         code = "import asyncio\nfor _ in range(3):\n    await asyncio.sleep({pause})\n    print('{name}')"
         async with anyio.create_task_group() as tg:
             for protocol, name, pause in ((first, "first", 0.05), (second, "second", 0.03)):
-                tg.start_soon(protocol.handle_message, "shell",
-                              _raw("execute_request", code=code.format(name=name, pause=pause)))
+                # no history: IPython < 9 numbers overlapping cells the same, and says so on stdout
+                request = _raw("execute_request", code=code.format(name=name, pause=pause), store_history=False)
+                tg.start_soon(protocol.handle_message, "shell", request)
 
     anyio.run(main)
     for protocol, name in ((first, "first"), (second, "second")):
